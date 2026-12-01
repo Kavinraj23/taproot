@@ -22,3 +22,22 @@
   - Components without spans (no instrumentation) don't appear yet. Task 2 adds edges from `/proc` connections.
 - **Proof (task 1):** `go test ./internal/graph/` (builder windows and retries) plus the integration tests (`-tags integration`: G1–G7 Postgres upserts, S1–S7 span rules). Live: after the first tick, `edges` held 35 rows, including `checkout → kafka (orders)`, `kafka → fraud-detection / accounting / order-auditor (orders)`, `order-auditor → kafka (orders.audited) → order-ledger`, `cart → valkey-cart` (cache) and `accounting / product-catalog → astronomy-db` (database). Restarting the service left 35 rows. Only last_seen moved.
 - **Replaces:** nothing. Adds detail to design.md section 5 (Relationships, Storage).
+
+## Task 2: edges from open connections (2026-11-30)
+
+- **Decision:**
+  - **The agent pairs both ends of every open TCP connection inside the Docker VM** (`discovery.Connections`). Every 15s (`TAPROOT_CONNECTION_INTERVAL`) it reads `net/tcp` and `net/tcp6` once per network namespace. An ESTABLISHED row whose local port is one its namespace listens on is a server end, and any other row is a client end. A client (local C, remote S) pairs with the server row (local S, remote C). Addresses are decoded and v4-mapped IPv6 is written as IPv4, so a tcp4 client matches a server on `::`.
+  - **Sent as metric points** (`discovery.ConnectionPoints`): `tcp_connections{host, source, target, port, target_kind}` = the number of open connections at scan time. They go through the agent's disk spool, Redpanda, processor dedup and the `metrics` table, like every other point.
+  - **Naming:** each end is named by its container's compose service, or the container name without one. An end without a container Docker lists is skipped. `target_kind` comes from what the server's namespace runs (discovery's `Identify` rules): Postgres is a database, Valkey a cache, Kafka a queue, anything else a service.
+  - **Left out:** self-connections; either end in Taproot's own compose project (`OwnProject`); and either end running an OpenTelemetry collector (`otelcol*`).
+  - **In the graph** (`store.ConnectionEdges`, read by `cmd/graph` next to `SpanEdges`): `source → target`, `via tcp`, `detail` = port, `origin connection`. An arrow both sources see is kept twice, once per origin.
+- **Why:**
+  - *Both ends from `/proc`, no Docker IPs:* matching the 4-tuple proves the two sockets are one connection, and the listening side tells direction without guessing from port numbers.
+  - *Metric points, not a new topic:* M3's lossless path already handles buffering, replays and dedup for points, and the counts are useful history for M6. No new schema.
+  - *Collector left out:* telemetry flows out of the shop. Counting it would make `otel-collector` a dependency of every service, and the root-cause walk could blame it for any incident.
+  - *Kept per origin:* when spans and connections agree on an arrow, M6 can treat that as more confidence. Collapsing them would hide that.
+- **Limits:**
+  - A snapshot every 15s misses connections that open and close in between (short HTTP calls). That's why spans stay the primary source.
+  - Only connections between containers on this machine. A server outside the VM has no mirrored row (M7 multi-machine will need the other host's agent).
+  - **Direction note for M6:** span publish/consume edges follow the data (`kafka → fraud-detection`), while the connection edge follows who dials whom (`fraud-detection → kafka`). Both say fraud-detection depends on kafka. The root-cause walk must read "depends on" from `via`, not from arrow direction alone (consume means the target depends on the source).
+- **Proof (task 2):** unit tests C1–C7 (parsing, pairing, v4-mapped, one read per namespace) and P1–P6 (naming, drop rules, kinds), plus integration test E1/E2 (`ConnectionEdges`). Live: the first scan sent 35 points with no collector and no Taproot containers. Postgres then held 35 connection edges next to 35 span edges. 7 exist only as connections: `accounting / fraud-detection / order-ledger → kafka :9092` and `checkout / email / product-catalog / shipping → flagd :8013`.

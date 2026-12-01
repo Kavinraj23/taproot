@@ -164,6 +164,39 @@ GROUP BY service, sys, addr`
 	return nil
 }
 
+// ConnectionEdges returns the edges seen in the agent's tcp_connections points (one per scan per
+// client, server and port; see discovery.ConnectionPoints) between from and to, sorted. Each is
+// source → target via tcp with the port as detail. First and last seen are the first and last
+// scan that saw the connection open.
+func (s *Store) ConnectionEdges(ctx context.Context, from, to time.Time) ([]graph.Edge, error) {
+	lo := from.UTC().Truncate(time.Second)
+	hi := to.UTC().Truncate(time.Second).Add(time.Second)
+	q := `
+SELECT labels['source'] AS source, labels['target'] AS target, labels['port'] AS port,
+       labels['target_kind'] AS kind, min(ts), max(ts)
+FROM ` + s.table() + `
+WHERE metric = 'tcp_connections' AND ts >= ? AND ts < ? AND source != '' AND target != ''
+GROUP BY source, target, port, kind
+ORDER BY source, target, port`
+	rows, err := s.conn.Query(ctx, q, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("connection edges: %w", err)
+	}
+	defer rows.Close()
+	var out []graph.Edge
+	for rows.Next() {
+		e := graph.Edge{SourceKind: graph.KindService, Via: graph.ViaTCP, Origin: graph.OriginConnection}
+		if err := rows.Scan(&e.Source, &e.Target, &e.Detail, &e.TargetKind, &e.FirstSeen, &e.LastSeen); err != nil {
+			return nil, fmt.Errorf("connection edges: %w", err)
+		}
+		out = append(out, utc(e))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("connection edges: %w", err)
+	}
+	return out, nil
+}
+
 // dbKind tells caches from databases by the db system the span names.
 func dbKind(system string) string {
 	switch strings.ToLower(system) {

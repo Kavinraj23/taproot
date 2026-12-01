@@ -30,6 +30,7 @@ const (
 	ViaPublish = "publish" // sends messages to a queue
 	ViaConsume = "consume" // reads messages from a queue (the arrow points at the reader)
 	ViaDB      = "db"      // queries a database or cache
+	ViaTCP     = "tcp"     // has TCP connections open to it (detail: the port)
 )
 
 // Where an edge was learned.

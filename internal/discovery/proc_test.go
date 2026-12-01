@@ -242,6 +242,7 @@ func TestScanBasic(t *testing.T) {
 		Exe:         "/usr/lib/postgresql/16/bin/postgres",
 		Cmdline:     []string{"postgres", "-D", "/data"},
 		ListenPorts: []int{5432},
+		Netns:       ns,
 	}
 	if !reflect.DeepEqual(got[10], want10) {
 		t.Errorf("pid 10 = %+v, want %+v", got[10], want10)

@@ -1,6 +1,6 @@
 // Command graph keeps the dependency graph in Postgres up to date from the spans in ClickHouse
-// (M5, docs/decisions/0009). Every 30 seconds it reads the edges seen in recent spans and
-// upserts them; see graph.Builder for the window rules.
+// and the agent's open-connection points (M5, docs/decisions/0009). Every 30 seconds it reads
+// the edges seen recently and upserts them; see graph.Builder for the window rules.
 package main
 
 import (
@@ -26,6 +26,7 @@ func main() {
 		User:     envOr("TAPROOT_CLICKHOUSE_USER", "taproot"),
 		Password: envOr("TAPROOT_CLICKHOUSE_PASSWORD", "taproot"),
 		Database: "taproot",
+		Table:    "metrics", // where the agent's tcp_connections points land
 	})
 	if err != nil {
 		log.Fatalf("%v", err)
@@ -44,7 +45,7 @@ func main() {
 	}
 
 	b := &graph.Builder{
-		Read:     spans.SpanEdges,
+		Read:     readEdges(spans),
 		Write:    g.Upsert,
 		Now:      time.Now,
 		Overlap:  2 * time.Minute,
@@ -53,6 +54,22 @@ func main() {
 	log.Printf("graph: reading spans every 30s into Postgres (first read looks back %v)", b.Backfill)
 	b.Run(ctx, 30*time.Second, log.Printf)
 	log.Printf("graph stopped")
+}
+
+// readEdges reads both sources: spans (primary) and the agent's open-connection points (gaps).
+// Either failing fails the tick, so the builder re-reads the whole window next time.
+func readEdges(s *store.Store) func(ctx context.Context, from, to time.Time) ([]graph.Edge, error) {
+	return func(ctx context.Context, from, to time.Time) ([]graph.Edge, error) {
+		es, err := s.SpanEdges(ctx, from, to)
+		if err != nil {
+			return nil, err
+		}
+		cs, err := s.ConnectionEdges(ctx, from, to)
+		if err != nil {
+			return nil, err
+		}
+		return append(es, cs...), nil
+	}
 }
 
 func envOr(name, fallback string) string {

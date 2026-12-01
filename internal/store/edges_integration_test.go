@@ -177,3 +177,43 @@ func TestSpanEdgesSeenRange(t *testing.T) {
 	check(es[0], 5*time.Second, 20*time.Second)  // cart>valkey-cart
 	check(es[1], 4*time.Second, 31*time.Second) // frontend>cart
 }
+
+func connPoint(source, target, port, kind string, offset time.Duration, n float64) model.Point {
+	return model.Point{Metric: "tcp_connections", Timestamp: edgeBase.Add(offset), Value: n,
+		Labels: map[string]string{"host": "docker-vm", "source": source, "target": target, "port": port, "target_kind": kind}}
+}
+
+// E1: tcp_connections points become connection edges; first and last seen are the earliest and
+// latest scan that saw them.
+func TestConnectionEdges(t *testing.T) {
+	s, ctx := openTestStore(t)
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	if _, err := s.InsertNew(ctx, []model.Point{
+		connPoint("fraud-detection", "kafka", "9092", "queue", 0, 2),
+		connPoint("fraud-detection", "kafka", "9092", "queue", 15*time.Second, 1),
+		connPoint("fraud-detection", "kafka", "9092", "queue", 30*time.Second, 2),
+		connPoint("accounting", "astronomy-db", "5432", "database", 15*time.Second, 1),
+		// E2: another metric, and a scan outside the window.
+		{Metric: "host_cpu_usage_percent", Timestamp: edgeBase, Value: 5, Labels: map[string]string{"host": "docker-vm"}},
+		connPoint("frontend-proxy", "frontend", "8080", "service", 5*time.Minute, 4),
+	}); err != nil {
+		t.Fatalf("InsertNew: %v", err)
+	}
+	from, to := window()
+	es, err := s.ConnectionEdges(ctx, from, to)
+	if err != nil {
+		t.Fatalf("ConnectionEdges: %v", err)
+	}
+	wantEdges(t, es,
+		"accounting>astronomy-db tcp 5432 [service>database] origin=connection",
+		"fraud-detection>kafka tcp 9092 [service>queue] origin=connection",
+	)
+	if len(es) == 2 {
+		if !es[1].FirstSeen.Equal(edgeBase) || !es[1].LastSeen.Equal(edgeBase.Add(30*time.Second)) {
+			t.Errorf("fraud-detection>kafka seen %v..%v, want %v..%v", es[1].FirstSeen, es[1].LastSeen,
+				edgeBase, edgeBase.Add(30*time.Second))
+		}
+	}
+}
