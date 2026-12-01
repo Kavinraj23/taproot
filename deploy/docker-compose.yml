@@ -127,16 +127,22 @@ services:
     mem_limit: 64m
 
   grafana:
-    image: grafana/grafana:11.4.0
-    # 4.14.0 is the newest plugin release that supports Grafana 11.4 (4.15+ needs 11.6).
+    # 13.3 for the node graph and trace view over ClickHouse and Postgres data (M5); the plugin
+    # needs 11.6 or later (docs/decisions/0009, task 3, which replaces 0003's pin).
+    image: grafana/grafana:13.3.1
     environment:
-      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource 4.14.0
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource 4.23.5
+      # Below mem_limit: Go doesn't know the container's cap, so without this Grafana grows into
+      # it and thrashes. With it, the garbage collector works harder near the limit instead.
+      GOMEMLIMIT: 400MiB
     ports: ["3001:3000"]  # 3001 so it doesn't clash with the demo's Grafana
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning
+    depends_on:
+      postgres: { condition: service_healthy } # the dependency graph's data source
     restart: unless-stopped
-    mem_limit: 256m
+    mem_limit: 512m
 
 volumes:
   agent-buffer:

@@ -1,0 +1,70 @@
+{
+  "uid": "taproot-graph",
+  "title": "Dependency graph",
+  "description": "Who talks to whom, learned from spans and open TCP connections, never entered by hand (M5, docs/decisions/0009). Arrows seen in the selected time range. Publish/consume arrows follow the data (kafka -> consumer); tcp arrows follow who dials whom (consumer -> kafka).",
+  "tags": ["taproot", "graph"],
+  "schemaVersion": 39,
+  "editable": false,
+  "time": { "from": "now-1h", "to": "now" },
+  "refresh": "1m",
+  "panels": [
+    {
+      "id": 1,
+      "type": "nodeGraph",
+      "title": "Dependency graph",
+      "description": "Node colour = kind (blue service, orange queue, purple database, green cache). Under each node: which sources saw it. On each arrow: how the two talk, and which sources saw it.",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 20 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "taproot-postgres" },
+      "targets": [
+        {
+          "refId": "nodes",
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "taproot-postgres" },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH e AS (SELECT * FROM edges WHERE last_seen >= $__timeFrom()),\nends AS (SELECT source AS name, origin FROM e UNION ALL SELECT target, origin FROM e)\nSELECT n.name AS id, n.name AS title, n.kind AS subtitle,\n  CASE WHEN count(DISTINCT x.origin) = 2 THEN 'spans + connections'\n       WHEN min(x.origin) = 'span' THEN 'spans only' ELSE 'connections only' END AS mainstat,\n  (n.kind = 'service')::int AS arc__service, (n.kind = 'queue')::int AS arc__queue,\n  (n.kind = 'database')::int AS arc__database, (n.kind = 'cache')::int AS arc__cache\nFROM ends x JOIN nodes n ON n.name = x.name\nGROUP BY n.name, n.kind ORDER BY n.name"
+        },
+        {
+          "refId": "edges",
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "taproot-postgres" },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT source || ' > ' || target AS id, source, target,\n  string_agg(DISTINCT CASE WHEN detail = '' THEN via ELSE via || ' ' || detail END, ', ') AS mainstat,\n  string_agg(DISTINCT CASE WHEN origin = 'span' THEN 'spans' ELSE 'connections' END, ' + ') AS secondarystat\nFROM edges WHERE last_seen >= $__timeFrom()\nGROUP BY source, target ORDER BY source, target"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          { "matcher": { "id": "byName", "options": "arc__service" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "blue" } }, { "id": "displayName", "value": "service" }] },
+          { "matcher": { "id": "byName", "options": "arc__queue" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "orange" } }, { "id": "displayName", "value": "queue" }] },
+          { "matcher": { "id": "byName", "options": "arc__database" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "purple" } }, { "id": "displayName", "value": "database" }] },
+          { "matcher": { "id": "byName", "options": "arc__cache" }, "properties": [{ "id": "color", "value": { "mode": "fixed", "fixedColor": "green" } }, { "id": "displayName", "value": "cache" }] }
+        ]
+      },
+      "options": {
+        "nodes": { "mainStatUnit": "string" },
+        "edges": { "mainStatUnit": "string", "secondaryStatUnit": "string" }
+      }
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Arrows",
+      "description": "One row per pair. 'how': call (request), publish/consume (Kafka, with topic), db (database or cache), tcp (open connection, with port). 'seen by': spans, connections, or both.",
+      "gridPos": { "x": 0, "y": 20, "w": 24, "h": 12 },
+      "datasource": { "type": "grafana-postgresql-datasource", "uid": "taproot-postgres" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-postgresql-datasource", "uid": "taproot-postgres" },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT source AS \"from\", target AS \"to\",\n  string_agg(DISTINCT CASE WHEN detail = '' THEN via ELSE via || ' ' || detail END, ', ') AS how,\n  string_agg(DISTINCT CASE WHEN origin = 'span' THEN 'spans' ELSE 'connections' END, ' + ') AS \"seen by\",\n  min(first_seen) AS \"first seen\", max(last_seen) AS \"last seen\"\nFROM edges WHERE last_seen >= $__timeFrom()\nGROUP BY source, target ORDER BY 1, 2"
+        }
+      ],
+      "options": { "showHeader": true, "cellHeight": "sm" }
+    }
+  ]
+}

@@ -41,3 +41,28 @@
   - Only connections between containers on this machine. A server outside the VM has no mirrored row (M7 multi-machine will need the other host's agent).
   - **Direction note for M6:** span publish/consume edges follow the data (`kafka → fraud-detection`), while the connection edge follows who dials whom (`fraud-detection → kafka`). Both say fraud-detection depends on kafka. The root-cause walk must read "depends on" from `via`, not from arrow direction alone (consume means the target depends on the source).
 - **Proof (task 2):** unit tests C1–C7 (parsing, pairing, v4-mapped, one read per namespace) and P1–P6 (naming, drop rules, kinds), plus integration test E1/E2 (`ConnectionEdges`). Live: the first scan sent 35 points with no collector and no Taproot containers. Postgres then held 35 connection edges next to 35 span edges. 7 exist only as connections: `accounting / fraud-detection / order-ledger → kafka :9092` and `checkout / email / product-catalog / shipping → flagd :8013`.
+
+## Task 3: the graph and one trace in Grafana (2026-12-01)
+
+- **Decision:**
+  - **Grafana 13.3.1 with `grafana-clickhouse-datasource` 4.23.5**, replacing 0003's pin (11.4.0 / 4.14.0). Every plugin release from 4.15 needs Grafana 11.6 or later. 11.6 itself has had no release since 2026-06-23. 13.3.1 is the newest release at least two weeks old.
+  - **Memory: `mem_limit` 256m → 512m, plus `GOMEMLIMIT=400MiB`.** At 256m, 13.3.1 thrashed: 90% of the cap, 1584% CPU, 139 GB of disk reads, over 5 minutes to become healthy. With 768m and no Go limit it simply grew to 622 MB. With 512m + `GOMEMLIMIT` it stays at 420–460 MB across repeated check runs, healthy in 15s. `GOMEMLIMIT` tells Go's garbage collector the budget, which it otherwise doesn't know inside a container. The Docker VM had about 2.4 GB available before the change.
+  - **Postgres data source** (`taproot-postgres`, core `grafana-postgresql-datasource`) for the graph tables. Grafana now waits for Postgres to be healthy.
+  - **Dashboard "Dependency graph"** (`graph.json`): a node graph from two Postgres queries plus a table.
+    - *nodes:* `id`, `title`, `subtitle` = kind, `mainstat` = which sources saw it, and `arc__*` fields coloured by kind.
+    - *edges:* `id`, `source`, `target`, `mainstat` = how, `secondarystat` = seen by.
+    - Both cover arrows seen in the dashboard's time range, collapsed to one per pair.
+  - **Dashboard "Trace"** (`trace.json`): the plugin's trace format (`format: 3`, `queryType: traces`, SQL mode). Columns are aliased to Grafana's trace contract: `traceID, spanID, parentSpanID, serviceName, operationName, startTime` (ms), `duration` (ms), `tags` and `serviceTags` as key/value lists, `kind`, `statusCode`. The aliases were read from the plugin's own trace builder. The query bounds `start` with `spans_trace_index`'s min/max first, the same two reads as `store.Trace`. A `trace_id` query variable lists the 20 newest settled checkout traces (custom IDs allowed), and a table of recent checkout traces links each ID back into the dashboard.
+  - **`check-grafana.sh` grew into the test suite for this task.** The query-heavy parts moved to `scripts/grafana_queries.py`:
+    - each panel target goes to its own data source, and query variables are resolved first;
+    - Grafana and plugin versions are pinned, and both data sources must be healthy;
+    - check 6: the graph shows `checkout → kafka` and `kafka → fraud-detection`;
+    - check 7: the trace frame has the trace view's fields and as many spans as ClickHouse stores for that trace.
+- **Why:**
+  - *Not 12.4.15 (the planned fallback):* it idles at about 330 MB, so it wouldn't fit 256m either. Going back after 13.3.1 has migrated `grafana-data` breaks every dashboard API call (HTTP 500), so a downgrade means wiping the volume. No reason to.
+  - *SQL trace mode, not the builder:* the builder expects OTel-exporter column names (`TraceId`, `Timestamp`, ...). Aliasing in SQL keeps Taproot's own schema and lets the query use the trace index.
+  - *Arrows drawn as stored:* the dashboard's description repeats the direction note from task 2 (publish/consume follow the data, tcp follows the dial). It doesn't hide either.
+- **Limits:**
+  - No image renderer is installed (`/render` → 500), so the checks prove the data each panel gets, not the pixels. The node graph and the trace waterfall were not inspected by eye in this task.
+  - First start after the upgrade migrates Grafana's database, and that's one-way (see above).
+- **Proof (task 3):** `bash scripts/check-grafana.sh` → 41 PASS, including the old Host CPU, Services and RED dashboards after the upgrade. Check 6 passed: `checkout → kafka`, `kafka → fraud-detection`. Check 7 passed: trace `973fc253…` with 48 spans shown and 48 stored.
