@@ -66,3 +66,29 @@
   - No image renderer is installed (`/render` → 500), so the checks prove the data each panel gets, not the pixels. The node graph and the trace waterfall were not inspected by eye in this task.
   - First start after the upgrade migrates Grafana's database, and that's one-way (see above).
 - **Proof (task 3):** `bash scripts/check-grafana.sh` → 41 PASS, including the old Host CPU, Services and RED dashboards after the upgrade. Check 6 passed: `checkout → kafka`, `kafka → fraud-detection`. Check 7 passed: trace `973fc253…` with 48 spans shown and 48 stored.
+
+## Task 4 and closing M5 (2026-12-01)
+
+- **Decision:**
+  - **`scripts/check-graph.sh` (`make graph-proof`, also in `make check`)** proves M5's line from design section 8, "the graph shows checkout → Kafka → fraud detection and my worker, with no edges entered by hand". Its strongest check rebuilds the graph from nothing: `cmd/graph -once -schema <temp> -backfill 30m` fills a blank Postgres schema in one pass over the last 30 minutes of spans and connections, and the script compares that with the live graph. The temporary schema is always dropped.
+  - **`cmd/graph` flags** for that: `-once` (one tick, then exit), `-schema` (graph tables in another schema), `-backfill` (the first read's look-back). Without flags the service behaves as before.
+- **Why the blank sheet:** "not entered by hand" can't be shown by looking at the live table. Every row looks the same however it got there. A graph built only from data, matching the live one, shows the live one holds nothing the data doesn't.
+- **Checked on 2026-12-01**, a few minutes after `up.sh`:
+
+  | Check | Result |
+  |---|---|
+  | P1 builder alive | live graph updated 13 s before |
+  | P2 learned from data alone | the blank sheet got 72 arrows, including `checkout → kafka (publish orders)`, `kafka → fraud-detection`, `kafka → order-auditor`, `order-auditor → kafka (orders.audited)`, `kafka → order-ledger`, and the connection `fraud-detection → kafka :9092` |
+  | P3 nothing the data doesn't show | all 72 live arrows from the last 25 minutes are on the blank sheet |
+  | P4 restart | 72 arrows before and after restarting `graph`, none lost, none doubled |
+  | P5 seen in Grafana | the graph panel's query returns `checkout → kafka` and `kafka → fraud-detection` |
+
+  A blank sheet built from a zero-length window holds 0 arrows, so P2 and P3 can fail. Also green the same day: `go test ./...`, `check-grafana.sh` (41 PASS), and `check-loss.sh -window 5m` (0 missing, 0 duplicate points and spans).
+- **M5 in four tasks:** (1) arrows from spans: calls, Kafka through one `kafka` node, databases by `server.address`; (2) arrows from open TCP connections, paired from both ends in `/proc` and sent as `tcp_connections` points; (3) Grafana 13.3.1 with a node graph and a trace view; (4) this proof.
+- **Handed to M6:**
+  - **Direction:** publish/consume arrows follow the data and tcp arrows follow the dial (task 2). The root-cause walk must read "depends on" from `via`.
+  - **Agreement as confidence:** an arrow seen by both spans and connections is stored once per origin, so the walk can weigh it.
+  - **Snapshot limit:** short-lived connections can be missed. Spans stay primary.
+- **Not done:**
+  - The Grafana panels have only been checked through their data, not looked at (no image renderer).
+  - The explain-back of M5's delegated pieces, and the M3/M4 one the user postponed on 2026-11-30, are owed before merging (design section 9: "I explain it back before merging").
