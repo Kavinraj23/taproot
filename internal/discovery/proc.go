@@ -20,6 +20,7 @@ type Process struct {
 	Cmdline     []string `json:"cmdline"`                // /proc/<pid>/cmdline split on NUL
 	ListenPorts []int    `json:"listen_ports"`           // TCP ports in LISTEN state (v4 and v6), sorted, deduped
 	ContainerID string   `json:"container_id,omitempty"` // Docker container ID from /proc/<pid>/cgroup
+	Netns       string   `json:"netns,omitempty"`        // network namespace, e.g. "net:[4026532606]"; "" if unreadable
 }
 
 // tcpListen is the state column value for LISTEN in /proc/net/tcp.
@@ -82,14 +83,17 @@ func readProcess(fsys fs.FS, dir string, pid int, listenByNetns map[string]map[u
 	if exe, err := fs.ReadLink(fsys, path.Join(dir, "exe")); err == nil {
 		p.Exe = exe
 	}
-	p.ListenPorts = listenPorts(fsys, dir, listenTable(fsys, dir, listenByNetns))
+	if ns, err := fs.ReadLink(fsys, path.Join(dir, "ns", "net")); err == nil {
+		p.Netns = ns
+	}
+	p.ListenPorts = listenPorts(fsys, dir, listenTable(fsys, dir, p.Netns, listenByNetns))
 	return p, true
 }
 
 // listenTable returns inode -> port for the LISTEN sockets in the process's network namespace.
-func listenTable(fsys fs.FS, dir string, cache map[string]map[uint64]int) map[uint64]int {
-	ns, nsErr := fs.ReadLink(fsys, path.Join(dir, "ns", "net"))
-	if nsErr == nil {
+// ns is the namespace ("" if unknown, which skips the cache).
+func listenTable(fsys fs.FS, dir, ns string, cache map[string]map[uint64]int) map[uint64]int {
+	if ns != "" {
 		if t, ok := cache[ns]; ok {
 			return t
 		}
@@ -104,7 +108,7 @@ func listenTable(fsys fs.FS, dir string, cache map[string]map[uint64]int) map[ui
 			table[inode] = port
 		}
 	}
-	if nsErr == nil {
+	if ns != "" {
 		cache[ns] = table
 	}
 	return table

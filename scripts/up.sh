@@ -49,7 +49,7 @@ done
 cat <<'EOF'
 
 Up.
-  Taproot Grafana  http://localhost:3001   (Dashboards > Taproot > Services, Host CPU)
+  Taproot Grafana  http://localhost:3001   (Dashboards > Taproot > Services, Service RED, Dependency graph, Trace, Host CPU)
   Demo shop        http://localhost:8080
   Feature flags    http://localhost:8080/feature/
 Checks: bash scripts/check-pipeline.sh; bash scripts/check-grafana.sh; bash scripts/check-demo.sh;

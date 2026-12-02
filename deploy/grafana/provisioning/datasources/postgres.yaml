@@ -1,0 +1,15 @@
+apiVersion: 1
+
+# The dependency graph (M5): nodes and edges written by the graph service.
+datasources:
+  - name: Postgres
+    uid: taproot-postgres
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: taproot
+    jsonData:
+      database: taproot
+      sslmode: disable
+      postgresVersion: 1600
+    secureJsonData:
+      password: taproot # local-only credentials, same as docker-compose.yml

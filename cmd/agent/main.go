@@ -49,6 +49,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("TAPROOT_DISCOVERY_INTERVAL: %v", err)
 	}
+	connInterval, err := time.ParseDuration(envOr("TAPROOT_CONNECTION_INTERVAL", "15s"))
+	if err != nil {
+		log.Fatalf("TAPROOT_CONNECTION_INTERVAL: %v", err)
+	}
 
 	brokers := strings.Split(envOr("TAPROOT_BROKERS", "localhost:9092"), ",")
 	topic := envOr("TAPROOT_TOPIC", "taproot.metrics")
@@ -143,6 +147,7 @@ func main() {
 		logChanges(c)
 		sensors.Apply(c)
 	})
+	go runConnections(ctx, procFS, dockerClient, host, connInterval, out.Emit)
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -187,6 +192,50 @@ func runDiscovery(ctx context.Context, procFS fs.FS, dc *docker.Client, interval
 		OnChange: onChange,
 		Logf:     log.Printf,
 	})
+}
+
+// runConnections sends a tcp_connections point per (client, server, port) every interval: the
+// open TCP connections between containers, for the dependency graph's gaps (M5 task 2). It
+// needs Docker to name the ends, so a round without Docker sends nothing. Trouble is logged
+// when it starts and when it clears, not every round.
+func runConnections(ctx context.Context, procFS fs.FS, dc *docker.Client, host string, interval time.Duration, emit func(model.Point)) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	failing := false
+	for {
+		at := time.Now().UTC()
+		n, err := scanConnections(ctx, procFS, dc, host, at, emit)
+		switch {
+		case err != nil && !failing && ctx.Err() == nil:
+			log.Printf("connections: %v (logged once until it clears)", err)
+			failing = true
+		case err == nil && failing:
+			log.Printf("connections: working again (%d points)", n)
+			failing = false
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func scanConnections(ctx context.Context, procFS fs.FS, dc *docker.Client, host string, at time.Time, emit func(model.Point)) (int, error) {
+	procs, err := discovery.Scan(procFS)
+	if err != nil {
+		return 0, fmt.Errorf("scan /proc: %w", err)
+	}
+	cs, err := dc.Containers(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("docker: %w", err)
+	}
+	pts := discovery.ConnectionPoints(discovery.Connections(procFS, procs), procs, cs,
+		discovery.OwnProject(procFS, cs), host, at)
+	for _, p := range pts {
+		emit(p)
+	}
+	return len(pts), nil
 }
 
 func logChanges(c discovery.Changes) {

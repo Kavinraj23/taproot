@@ -1,4 +1,4 @@
-.PHONY: build test lint up down check loss loss-proof
+.PHONY: build test lint up down check loss loss-proof graph-proof
 
 build:
 	go build ./...
@@ -23,6 +23,7 @@ check:
 	bash scripts/check-demo.sh
 	bash scripts/check-sensors.sh
 	bash scripts/check-loss.sh -window 5m
+	bash scripts/check-graph.sh
 
 # Lost or duplicated points over the last 10 minutes (M3).
 loss:
@@ -32,3 +33,8 @@ loss:
 # stored twice. One scenario: bash scripts/check-loss.sh --outage <name>
 loss-proof:
 	bash scripts/check-loss.sh --all
+
+# M5 proof: the graph shows checkout -> kafka -> fraud-detection and the order workers, learned
+# from spans and connections alone (a blank graph rebuilt from the data matches the live one).
+graph-proof:
+	bash scripts/check-graph.sh

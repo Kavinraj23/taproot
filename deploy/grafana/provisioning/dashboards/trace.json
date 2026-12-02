@@ -1,0 +1,73 @@
+{
+  "uid": "taproot-trace",
+  "title": "Trace",
+  "description": "One trace as a waterfall (M4's lookup, in Grafana; M5 task 3). Pick a recent checkout trace, click one in the table, or paste any trace ID into the box. Like cmd/trace, it reads the trace's time range from spans_trace_index first, then only that slice of spans.",
+  "tags": ["taproot", "traces"],
+  "schemaVersion": 39,
+  "editable": false,
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "trace_id",
+        "label": "Trace ID",
+        "type": "query",
+        "datasource": { "type": "grafana-clickhouse-datasource", "uid": "taproot-clickhouse" },
+        "query": "SELECT trace_id FROM taproot.spans\nWHERE service = 'checkout' AND start > now() - INTERVAL 1 HOUR\nGROUP BY trace_id\nHAVING max(start) < now() - INTERVAL 30 SECOND\nORDER BY max(start) DESC LIMIT 20",
+        "refresh": 1,
+        "allowCustomValue": true,
+        "includeAll": false,
+        "multi": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "traces",
+      "title": "Trace ${trace_id}",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 22 },
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "taproot-clickhouse" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "taproot-clickhouse" },
+          "editorType": "sql",
+          "queryType": "traces",
+          "format": 3,
+          "rawSql": "WITH '${trace_id}' AS tid,\n  (SELECT min(start_min) FROM taproot.spans_trace_index WHERE trace_id = tid) AS lo,\n  (SELECT max(end_max) FROM taproot.spans_trace_index WHERE trace_id = tid) AS hi\nSELECT trace_id AS traceID, span_id AS spanID, parent_span_id AS parentSpanID,\n  service AS serviceName, name AS operationName,\n  multiply(toUnixTimestamp64Nano(start), 0.000001) AS startTime,\n  multiply(duration_ns, 0.000001) AS duration,\n  arrayMap(key -> map('key', key, 'value', attributes[key]), mapKeys(attributes)) AS tags,\n  arrayMap(key -> map('key', key, 'value', resource[key]), mapKeys(resource)) AS serviceTags,\n  kind, if(status = 'error', 2, 0) AS statusCode\nFROM taproot.spans\nWHERE trace_id = tid AND start >= lo AND start <= hi\nORDER BY start"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Recent checkout traces (click an ID to open it)",
+      "gridPos": { "x": 0, "y": 22, "w": 24, "h": 10 },
+      "datasource": { "type": "grafana-clickhouse-datasource", "uid": "taproot-clickhouse" },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": { "type": "grafana-clickhouse-datasource", "uid": "taproot-clickhouse" },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "SELECT trace_id AS trace, min(start) AS started,\n  round((max(toUnixTimestamp64Nano(start) + duration_ns) - min(toUnixTimestamp64Nano(start))) / 1e6, 1) AS duration_ms,\n  count() AS spans, uniqExact(service) AS services, countIf(status = 'error') AS errors\nFROM taproot.spans\nWHERE $__timeFilter(start)\n  AND trace_id IN (SELECT trace_id FROM taproot.spans WHERE service = 'checkout' AND $__timeFilter(start))\nGROUP BY trace_id ORDER BY started DESC LIMIT 20"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": { "id": "byName", "options": "trace" },
+            "properties": [
+              { "id": "links", "value": [{ "title": "Open this trace", "url": "/d/taproot-trace/trace?var-trace_id=${__value.raw}&${__url_time_range}" }] }
+            ]
+          },
+          { "matcher": { "id": "byName", "options": "duration_ms" }, "properties": [{ "id": "unit", "value": "ms" }, { "id": "displayName", "value": "duration" }] }
+        ]
+      },
+      "options": { "showHeader": true, "cellHeight": "sm" }
+    }
+  ]
+}
