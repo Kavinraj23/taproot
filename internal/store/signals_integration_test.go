@@ -147,6 +147,7 @@ func TestSignalSeriesSpans(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InsertSpans: %v", err)
 	}
+	watch(t, s, ctx, 0, 180) // the agent measured all along, so the empty minute really was empty
 	ss, err := s.SignalSeries(ctx, sigBase, sigBase.Add(3*time.Minute))
 	if err != nil {
 		t.Fatalf("SignalSeries: %v", err)
@@ -156,4 +157,41 @@ func TestSignalSeriesSpans(t *testing.T) {
 	sameValues(t, "latency", seriesFor(t, ss, "checkout", "latency_p95_ms", ""), 60, 3, 300, 50)
 	sameTimes(t, "requests", seriesFor(t, ss, "checkout", "requests_per_sec", ""), 0, time.Minute, 2*time.Minute)
 	sameTimes(t, "latency", seriesFor(t, ss, "checkout", "latency_p95_ms", ""), 0, 2*time.Minute)
+}
+
+// watch stores one host metric a second, as a running agent does.
+func watch(t *testing.T, s *Store, ctx context.Context, fromSec, toSec int) {
+	t.Helper()
+	var pts []model.Point
+	for i := fromSec; i < toSec; i++ {
+		pts = append(pts, metricPt("container_cpu_percent", map[string]string{"container": "x"}, time.Duration(i)*time.Second, 1))
+	}
+	if err := s.Insert(ctx, pts); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+}
+
+// Q3: a minute the agent mostly didn't measure (the machine slept, the agent was down) says
+// nothing about traffic: it's left out, not counted as 0 requests. The minute still running is
+// kept, whatever it has so far.
+func TestSignalSeriesUnwatchedMinutes(t *testing.T) {
+	s, ctx := openSignalStore(t)
+	var spans []model.Span
+	for i, off := range []time.Duration{5 * time.Second, 65 * time.Second, 245 * time.Second} { // minutes 0, 1 and 4
+		spans = append(spans, model.Span{TraceID: "cccccccccccccccccccccccccccccccc", SpanID: fmt.Sprintf("%016x", i+1), Service: "checkout",
+			Name: "op", Kind: "server", Start: at(off), Duration: 100 * time.Millisecond, Status: "ok"})
+	}
+	if err := s.InsertSpans(ctx, spans); err != nil {
+		t.Fatalf("InsertSpans: %v", err)
+	}
+	watch(t, s, ctx, 0, 80)    // minute 0 whole, 20 s of minute 1, then asleep through minute 2
+	watch(t, s, ctx, 180, 250) // minute 3 whole and empty; minute 4 has just begun
+	ss, err := s.SignalSeries(ctx, sigBase, sigBase.Add(250*time.Second))
+	if err != nil {
+		t.Fatalf("SignalSeries: %v", err)
+	}
+	reqs := seriesFor(t, ss, "checkout", "requests_per_sec", "")
+	sameTimes(t, "requests", reqs, 0, 3*time.Minute, 4*time.Minute)
+	sameValues(t, "requests", reqs, 60, 5, 1.0/60, 0, 1.0/60)
+	sameTimes(t, "latency", seriesFor(t, ss, "checkout", "latency_p95_ms", ""), 0, 4*time.Minute)
 }
