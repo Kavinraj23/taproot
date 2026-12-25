@@ -208,7 +208,7 @@ func (s *Store) InsertNewSpans(ctx context.Context, spans []model.Span) (int, er
 	fresh := make([]model.Span, 0, len(spans))
 	seen := make(map[string]bool, len(spans))
 	services := map[string]bool{}
-	from, to := spans[0].Start, spans[0].Start
+	times := make([]time.Time, 0, len(spans))
 	for _, sp := range spans {
 		k := sp.Key()
 		if seen[k] {
@@ -217,15 +217,10 @@ func (s *Store) InsertNewSpans(ctx context.Context, spans []model.Span) (int, er
 		seen[k] = true
 		fresh = append(fresh, sp)
 		services[sp.Service] = true
-		if sp.Start.Before(from) {
-			from = sp.Start
-		}
-		if sp.Start.After(to) {
-			to = sp.Start
-		}
+		times = append(times, sp.Start)
 	}
 
-	stored, err := s.storedSpanKeys(ctx, services, from, to)
+	stored, err := s.storedSpanKeys(ctx, services, seen, times)
 	if err != nil {
 		return 0, err
 	}
@@ -244,17 +239,16 @@ func (s *Store) InsertNewSpans(ctx context.Context, spans []model.Span) (int, er
 	return len(out), nil
 }
 
-// storedSpanKeys returns the Keys of stored spans of these services that started between from
-// and to. Bounds are whole seconds containing [from, to], as in storedKeys.
-func (s *Store) storedSpanKeys(ctx context.Context, services map[string]bool, from, to time.Time) (map[string]bool, error) {
+// storedSpanKeys returns which of the batch's Keys are already stored, reading only the seconds
+// the batch's spans started in, as in storedKeys.
+func (s *Store) storedSpanKeys(ctx context.Context, services, batch map[string]bool, times []time.Time) (map[string]bool, error) {
 	names := make([]string, 0, len(services))
 	for n := range services {
 		names = append(names, n)
 	}
-	lo := from.UTC().Truncate(time.Second)
-	hi := to.UTC().Truncate(time.Second).Add(time.Second)
+	secs, lo, hi := batchSeconds(times)
 	rows, err := s.conn.Query(ctx, "SELECT trace_id, span_id FROM "+s.spanTable()+
-		" WHERE service IN ? AND start >= ? AND start < ?", names, lo, hi)
+		" WHERE service IN ? AND start >= ? AND start < ? AND toUnixTimestamp(start) IN ?", names, lo, hi, secs)
 	if err != nil {
 		return nil, fmt.Errorf("look up stored spans: %w", err)
 	}
@@ -265,7 +259,9 @@ func (s *Store) storedSpanKeys(ctx context.Context, services map[string]bool, fr
 		if err := rows.Scan(&sp.TraceID, &sp.SpanID); err != nil {
 			return nil, fmt.Errorf("scan stored span: %w", err)
 		}
-		out[sp.Key()] = true
+		if k := sp.Key(); batch[k] {
+			out[k] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("look up stored spans: %w", err)

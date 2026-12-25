@@ -394,3 +394,18 @@ func TestNoCommitForEmptyPoll(t *testing.T) {
 		t.Fatalf("commits = %v, want none", h.commits)
 	}
 }
+
+// A backlog must arrive in bounded pieces, whatever its size.
+func TestConsumerFetchIsBounded(t *testing.T) {
+	cl, err := NewConsumer([]string{"localhost:1"}, "t", "g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	if got := cl.OptValue(kgo.FetchMaxBytes); got != int32(fetchMaxBytes) {
+		t.Errorf("FetchMaxBytes = %v, want %d", got, fetchMaxBytes)
+	}
+	if got := cl.OptValue(kgo.FetchMaxPartitionBytes); got != int32(fetchMaxPartBytes) {
+		t.Errorf("FetchMaxPartitionBytes = %v, want %d", got, fetchMaxPartBytes)
+	}
+}
