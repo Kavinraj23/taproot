@@ -79,7 +79,7 @@ func (s *Store) InsertNewLogs(ctx context.Context, logs []model.Log) (int, error
 	seen := make(map[string]bool, len(logs))
 	fresh := make([]model.Log, 0, len(logs))
 	var services []string
-	from, to := logs[0].Time, logs[0].Time
+	times := make([]time.Time, 0, len(logs))
 	for _, l := range logs {
 		if seen[l.ID] {
 			continue
@@ -89,15 +89,12 @@ func (s *Store) InsertNewLogs(ctx context.Context, logs []model.Log) (int, error
 		if !slices.Contains(services, l.Service) {
 			services = append(services, l.Service)
 		}
-		if l.Time.Before(from) {
-			from = l.Time
-		}
-		if l.Time.After(to) {
-			to = l.Time
-		}
+		times = append(times, l.Time)
 	}
-	rows, err := s.conn.Query(ctx, "SELECT id FROM "+s.logTable()+" WHERE service IN ? AND ts >= ? AND ts < ?",
-		services, from.UTC().Truncate(time.Second), to.UTC().Truncate(time.Second).Add(time.Second))
+	// Only the batch's own seconds, and below only its own IDs, as in storedKeys.
+	secs, lo, hi := batchSeconds(times)
+	rows, err := s.conn.Query(ctx, "SELECT id FROM "+s.logTable()+
+		" WHERE service IN ? AND ts >= ? AND ts < ? AND toUnixTimestamp(ts) IN ?", services, lo, hi, secs)
 	if err != nil {
 		return 0, fmt.Errorf("look up stored logs: %w", err)
 	}
@@ -108,7 +105,9 @@ func (s *Store) InsertNewLogs(ctx context.Context, logs []model.Log) (int, error
 		if err := rows.Scan(&id); err != nil {
 			return 0, fmt.Errorf("scan stored log: %w", err)
 		}
-		stored[id] = true
+		if seen[id] {
+			stored[id] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return 0, fmt.Errorf("look up stored logs: %w", err)
