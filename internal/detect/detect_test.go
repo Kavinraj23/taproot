@@ -185,6 +185,21 @@ func TestTrendAboveBaselineDatedFromTheBend(t *testing.T) {
 	}
 }
 
+// D5d: memory that dips and comes back isn't leaking, though it grew from the bottom of the dip.
+// The numbers are the frontend's from 2026-12-25 (incident #25, a false alarm): 85.3 MB, down to
+// 84.3, then a step up to 88.5, 3% above normal, and flat.
+func TestTrendIgnoresReboundFromADip(t *testing.T) {
+	frontend := base("frontend", "memory_anon_mb", "", 10, 85.81, 0.24, 86.5)
+	perMinute := []float64{84.88, 84.6, 84.25, 84.25, 84.89, 85.24, 85.64, 87.24, 88.47, 88.47, 88.55, 88.57, 88.76, 88.57, 88.57}
+	var vs []float64
+	for _, v := range perMinute {
+		vs = append(vs, repeat(v, 6)...)
+	}
+	if got := Detect([]baseline.Series{ser("frontend", "memory_anon_mb", "", 10, vs...)}, []baseline.Baseline{frontend}, Defaults()); len(got) != 0 {
+		t.Errorf("rebound: got %+v, want nothing", got)
+	}
+}
+
 // D5b: memory sitting flat above its baseline isn't a fever. After a restart, processes settle
 // at a different memory level than the long-running ones the baseline was learned from
 // (decision 0010, task 3: six components, up to 2.4× their normal, all flat). Only a climb is.
