@@ -2,7 +2,7 @@
 # place of the demo's empty src/otel-collector/otelcol-config-extras.yml, which is the demo's
 # own seam for adding a backend. Nothing in ../otel-demo is edited.
 #
-# Sends every span to the Taproot agent's OTLP receiver (docs/decisions/0008). The agent
+# Sends every span, and since M8 every log line (docs/decisions/0012), to the Taproot agent's OTLP receiver (docs/decisions/0008). The agent
 # answers only once the spans are in its disk buffer; until then the collector keeps them in
 # its in-memory queue and retries (both on by default), which covers an agent restart.
 #
@@ -18,6 +18,8 @@ service:
   pipelines:
     traces:
       exporters: [debug, span_metrics, otlp_http/taproot]
+    logs:
+      exporters: [debug, otlp_http/taproot]
   # The collector's own metrics, also served on the demo network (default: not served), so
   # scripts/check-loss.sh can read whether it ever gave up on spans for Taproot (M4 task 7).
   # Lists are replaced, so the demo's own periodic reader is repeated first.

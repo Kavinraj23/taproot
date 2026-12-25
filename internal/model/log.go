@@ -57,3 +57,16 @@ func LogID(l Log, nth int) string {
 	part(strconv.Itoa(nth))
 	return hex.EncodeToString(h.Sum(nil)[:16])
 }
+
+// LogEvidence is one kind of log line shown with an incident: lines from the same service that
+// differ only in numbers and IDs count as one kind.
+type LogEvidence struct {
+	Service  string
+	Severity string
+	Body     string    // the first such line during the incident
+	TraceID  string    // a request that wrote one, or ""
+	First    time.Time // when the first was written
+	Count    uint64    // how many during the incident
+	Before   uint64    // how many in the 10 minutes before it: 0 means the incident brought it
+	OnTrace  bool      // written by the incident's example request
+}

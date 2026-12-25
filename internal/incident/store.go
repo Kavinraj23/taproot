@@ -67,6 +67,8 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
     baseline_set  bigint NOT NULL,
     created_at    timestamptz NOT NULL DEFAULT now(),
     updated_at    timestamptz NOT NULL DEFAULT now())`,
+		// M8: a table made before logs existed gets the column too.
+		`ALTER TABLE ` + s.table() + ` ADD COLUMN IF NOT EXISTS logs jsonb NOT NULL DEFAULT '[]'`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS ` + pgx.Identifier{"incidents_one_open_per_cause"}.Sanitize() +
 			` ON ` + s.table() + ` (cause) WHERE ended_at IS NULL`,
 	} {
@@ -87,28 +89,28 @@ func (s *Store) Apply(ctx context.Context, ch Changes) ([]int64, error) {
 	defer tx.Rollback(ctx) // no-op after Commit
 	var ids []int64
 	for _, in := range ch.Open {
-		r, e, f, err := encode(in)
+		r, e, f, l, err := encode(in)
 		if err != nil {
 			return nil, err
 		}
 		var id int64
 		if err := tx.QueryRow(ctx, `INSERT INTO `+s.table()+
-			` (cause, started_at, last_seen, confidence, reasons, explains, findings, example_trace, baseline_set)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-			in.Cause, in.StartedAt, in.LastSeen, in.Confidence, r, e, f, in.ExampleTrace, in.BaselineSet).Scan(&id); err != nil {
+			` (cause, started_at, last_seen, confidence, reasons, explains, findings, example_trace, baseline_set, logs)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+			in.Cause, in.StartedAt, in.LastSeen, in.Confidence, r, e, f, in.ExampleTrace, in.BaselineSet, l).Scan(&id); err != nil {
 			return nil, fmt.Errorf("open incident for %s: %w", in.Cause, err)
 		}
 		ids = append(ids, id)
 	}
 	for _, in := range ch.Update {
-		r, e, f, err := encode(in)
+		r, e, f, l, err := encode(in)
 		if err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE `+s.table()+` SET started_at = $2, last_seen = $3, confidence = $4,
-    reasons = $5, explains = $6, findings = $7, example_trace = $8, baseline_set = $9, updated_at = now()
+    reasons = $5, explains = $6, findings = $7, example_trace = $8, baseline_set = $9, logs = $10, updated_at = now()
 WHERE id = $1 AND ended_at IS NULL`,
-			in.ID, in.StartedAt, in.LastSeen, in.Confidence, r, e, f, in.ExampleTrace, in.BaselineSet); err != nil {
+			in.ID, in.StartedAt, in.LastSeen, in.Confidence, r, e, f, in.ExampleTrace, in.BaselineSet, l); err != nil {
 			return nil, fmt.Errorf("update incident %d: %w", in.ID, err)
 		}
 	}
@@ -124,17 +126,20 @@ WHERE id = $1 AND ended_at IS NULL`,
 	return ids, nil
 }
 
-func encode(in Incident) (reasons, explains, findings []byte, err error) {
+func encode(in Incident) (reasons, explains, findings, logs []byte, err error) {
 	if reasons, err = json.Marshal(nonNil(in.Reasons)); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if explains, err = json.Marshal(nonNil(in.Explains)); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if findings, err = json.Marshal(nonNil(in.Findings)); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return reasons, explains, findings, nil
+	if logs, err = json.Marshal(nonNil(in.Logs)); err != nil {
+		return nil, nil, nil, nil, err
+	}
+	return reasons, explains, findings, logs, nil
 }
 
 func nonNil[T any](xs []T) []T {
@@ -151,16 +156,16 @@ func (s *Store) List(ctx context.Context, all bool) ([]Incident, error) {
 		where = ""
 	}
 	rows, err := s.pool.Query(ctx, `SELECT id, cause, started_at, last_seen, ended_at, confidence, reasons, explains,
-    findings, example_trace, baseline_set FROM `+s.table()+where+` ORDER BY started_at DESC, id DESC`)
+    findings, example_trace, baseline_set, logs FROM `+s.table()+where+` ORDER BY started_at DESC, id DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list incidents: %w", err)
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Incident, error) {
 		var in Incident
 		var ended *time.Time
-		var reasons, explains, findings []byte
+		var reasons, explains, findings, logs []byte
 		if err := r.Scan(&in.ID, &in.Cause, &in.StartedAt, &in.LastSeen, &ended, &in.Confidence, &reasons, &explains,
-			&findings, &in.ExampleTrace, &in.BaselineSet); err != nil {
+			&findings, &in.ExampleTrace, &in.BaselineSet, &logs); err != nil {
 			return in, err
 		}
 		in.StartedAt, in.LastSeen = in.StartedAt.UTC(), in.LastSeen.UTC()
@@ -175,6 +180,9 @@ func (s *Store) List(ctx context.Context, all bool) ([]Incident, error) {
 			return in, err
 		}
 		if err := json.Unmarshal(findings, &in.Findings); err != nil {
+			return in, err
+		}
+		if err := json.Unmarshal(logs, &in.Logs); err != nil {
 			return in, err
 		}
 		in.Explains = utcEffects(in.Explains)

@@ -13,6 +13,7 @@ import (
 	"taproot/internal/detect"
 	"taproot/internal/graph"
 	"taproot/internal/incident"
+	"taproot/internal/model"
 	"taproot/internal/rootcause"
 	"taproot/internal/store"
 )
@@ -45,6 +46,9 @@ func trim(series []baseline.Series, from time.Time) []baseline.Series {
 	return out
 }
 
+// maxLogs is how many kinds of log line an incident keeps.
+const maxLogs = 10
+
 // tickDeps is everything one check reads and writes, as functions so tests can fake them.
 type tickDeps struct {
 	baseline func(ctx context.Context) (baseline.Set, []baseline.Baseline, error)
@@ -53,6 +57,7 @@ type tickDeps struct {
 	open     func(ctx context.Context) ([]incident.Incident, error)
 	apply    func(ctx context.Context, ch incident.Changes) ([]int64, error)
 	example  func(ctx context.Context, services []string, from, to time.Time) (string, error)
+	logs     func(ctx context.Context, services []string, trace string, from, to time.Time) ([]model.LogEvidence, error)
 }
 
 // tick is one check of the loop (M6 task 5): judge the last window, walk the graph to the
@@ -94,6 +99,13 @@ func tick(ctx context.Context, d tickDeps, now time.Time, last time.Duration) (i
 		if trace != "" {
 			in.ExampleTrace = trace
 		}
+		logs, err := d.logs(ctx, services, in.ExampleTrace, in.StartedAt, now)
+		if err != nil {
+			return err
+		}
+		if len(logs) > 0 { // keep what was found earlier if the raw logs are gone
+			in.Logs = logs
+		}
 		in.BaselineSet = set.ID
 		return nil
 	}
@@ -127,6 +139,9 @@ func runLoop(ctx context.Context, every, last time.Duration) error {
 		return err
 	}
 	defer ch.Close()
+	if err := ch.EnsureLogSchema(ctx); err != nil { // the processor makes it too; either may start first
+		return err
+	}
 	bs, err := openBaselines(ctx)
 	if err != nil {
 		return err
@@ -150,6 +165,9 @@ func runLoop(ctx context.Context, every, last time.Duration) error {
 		open:     func(ctx context.Context) ([]incident.Incident, error) { return incs.List(ctx, false) },
 		apply:    incs.Apply,
 		example:  ch.ExampleTrace,
+		logs: func(ctx context.Context, services []string, trace string, from, to time.Time) ([]model.LogEvidence, error) {
+			return ch.LogEvidence(ctx, services, trace, from, to, maxLogs)
+		},
 	}
 	log.Printf("engine: checking every %v over the last %v", every, last)
 	t := time.NewTicker(every)
@@ -227,6 +245,17 @@ func printIncidents(out io.Writer, ins []incident.Incident) {
 		w.Flush()
 		for _, r := range in.Reasons {
 			fmt.Fprintf(out, "  because: %s\n", r)
+		}
+		for _, l := range in.Logs {
+			seen := "new"
+			if l.Before > 0 {
+				seen = fmt.Sprintf("%d in the 10 min before", l.Before)
+			}
+			body := strings.Join(strings.Fields(l.Body), " ")
+			if r := []rune(body); len(r) > 160 {
+				body = string(r[:160]) + "…"
+			}
+			fmt.Fprintf(out, "  log: %s %s ×%d (%s): %s\n", l.Service, l.Severity, l.Count, seen, body)
 		}
 		if in.ExampleTrace != "" {
 			fmt.Fprintf(out, "  example request: go run ./cmd/trace %s\n", in.ExampleTrace)

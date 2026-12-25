@@ -22,6 +22,7 @@ type Config struct {
 	// SpanTable is the spans table (M4); empty means "spans". Its trace index is named after
 	// it: spans_trace_index.
 	SpanTable string
+	LogTable  string // the logs table (M8); empty means "logs"
 }
 
 // Store is a ClickHouse connection bound to one metrics table.

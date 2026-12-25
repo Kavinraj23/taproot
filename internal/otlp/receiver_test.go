@@ -56,7 +56,7 @@ func post(t *testing.T, h http.Handler, path, contentType, encoding string, body
 	return w
 }
 
-func newHandler(f *fakeAppend) http.Handler { return Handler(f.append, func(string, ...any) {}) }
+func newHandler(f *fakeAppend) http.Handler { return Handler(f.append, nil, func(string, ...any) {}) }
 
 // 7. The collector's default: protobuf. 200 only once the spans are handed over.
 func TestReceiverProtobuf(t *testing.T) {

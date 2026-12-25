@@ -56,12 +56,17 @@ type Report struct {
 	// Spans (M4), compared by model.Span.Key over spans that started in the window.
 	SpansSent, SpansStored, SpansMissing, SpanDuplicates int
 	SpanMissingSample                                    []string
+
+	// Logs (M8), compared by model.Log.ID over lines written in the window.
+	LogsSent, LogsStored, LogsMissing, LogDuplicates int
+	LogMissingSample                                 []string
 }
 
 // OK is true when nothing was lost, nothing was stored twice, and no heartbeat went silent.
 func (r Report) OK() bool {
 	return r.Missing == 0 && r.Duplicates == 0 && len(r.Gaps) == 0 &&
-		r.SpansMissing == 0 && r.SpanDuplicates == 0
+		r.SpansMissing == 0 && r.SpanDuplicates == 0 &&
+		r.LogsMissing == 0 && r.LogDuplicates == 0
 }
 
 // Series names a series: metric plus labels sorted by name, values quoted, e.g.
