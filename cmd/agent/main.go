@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"taproot/internal/agent"
+	"taproot/internal/cgroup"
 	"taproot/internal/cpu"
 	"taproot/internal/discovery"
 	"taproot/internal/docker"
@@ -148,6 +149,8 @@ func main() {
 		sensors.Apply(c)
 	})
 	go runConnections(ctx, procFS, dockerClient, host, connInterval, out.Emit)
+	cgroupFS := os.DirFS(envOr("TAPROOT_CGROUP_ROOT", "/sys/fs/cgroup"))
+	go runContainerStats(ctx, cgroupFS, procFS, dockerClient, host, out.Emit)
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -198,6 +201,75 @@ func runDiscovery(ctx context.Context, procFS fs.FS, dc *docker.Client, interval
 // open TCP connections between containers, for the dependency graph's gaps (M5 task 2). It
 // needs Docker to name the ends, so a round without Docker sends nothing. Trouble is logged
 // when it starts and when it clears, not every round.
+// runContainerStats sends each container's CPU and memory every second (M6 task 1): the
+// per-service signals the root-cause engine needs for the ad CPU and memory leak scenarios.
+// Container names come from Docker, refreshed every 15s and as soon as an unknown container
+// shows up; Taproot's own containers are left out. Trouble is logged when it starts and clears.
+func runContainerStats(ctx context.Context, cgroupFS, procFS fs.FS, dc *docker.Client, host string, emit func(model.Point)) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var (
+		s        cgroup.Sampler
+		names    map[string]string
+		fetched  time.Time
+		failing  bool
+		reported bool
+	)
+	refresh := func() error {
+		cs, err := dc.Containers(ctx)
+		if err != nil {
+			return err
+		}
+		own := discovery.OwnProject(procFS, cs)
+		names = make(map[string]string, len(cs))
+		for _, c := range cs {
+			if own != "" && c.Project == own {
+				names[c.ID] = "" // known, left out
+			} else {
+				names[c.ID] = discovery.ContainerName(c)
+			}
+		}
+		fetched = time.Now()
+		return nil
+	}
+	for {
+		var err error
+		if names == nil || time.Since(fetched) > 15*time.Second {
+			err = refresh()
+		}
+		if names != nil {
+			at := time.Now().UTC()
+			pts, unknown := s.Points(cgroupFS, names, host, at)
+			if unknown > 0 && time.Since(fetched) > 2*time.Second {
+				err = refresh() // a new container: named from the next tick on
+			}
+			for _, p := range pts {
+				emit(p)
+			}
+			if len(pts) == 0 && err == nil {
+				err = errors.New("no containers found under the cgroup root (does the agent share the host's cgroup namespace?)")
+			}
+			if err == nil && !reported {
+				log.Printf("container stats: reporting %d points a second", len(pts))
+				reported = true
+			}
+		}
+		switch {
+		case err != nil && !failing && ctx.Err() == nil:
+			log.Printf("container stats: %v (logged once until it clears)", err)
+			failing = true
+		case err == nil && failing:
+			log.Printf("container stats: working again")
+			failing = false
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
 func runConnections(ctx context.Context, procFS fs.FS, dc *docker.Client, host string, interval time.Duration, emit func(model.Point)) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

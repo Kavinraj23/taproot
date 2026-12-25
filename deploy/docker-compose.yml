@@ -69,6 +69,9 @@ services:
     build: { context: .., dockerfile: deploy/Dockerfile, args: { CMD: agent } }
     hostname: docker-vm # stable series name across container recreations
     pid: host
+    # The VM's cgroup tree, read-only use: each container's CPU and memory (M6, internal/cgroup).
+    # A private cgroup namespace would show only the agent's own cgroup.
+    cgroup: host
     user: "0"
     cap_add: [SYS_PTRACE]
     # agent-buffer is the disk buffer (internal/spool): points and spans wait there while
@@ -117,6 +120,21 @@ services:
   # Keeps the dependency graph (Postgres) up to date from the spans in ClickHouse (M5).
   graph:
     build: { context: .., dockerfile: deploy/Dockerfile, args: { CMD: graph } }
+    environment:
+      TAPROOT_CLICKHOUSE_ADDR: clickhouse:9000
+      TAPROOT_GRAPH_DB_URL: postgres://taproot:taproot@postgres:5432/taproot
+    depends_on:
+      clickhouse: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    restart: unless-stopped
+    mem_limit: 64m
+
+  # The root-cause engine (M6): every 30 s it judges the last 15 minutes against the frozen
+  # baseline, walks the graph to the likely cause, and keeps incident records in Postgres.
+  # Stateless: a restart carries on with the open incidents it finds there.
+  engine:
+    build: { context: .., dockerfile: deploy/Dockerfile, args: { CMD: engine } }
+    command: ["run"]
     environment:
       TAPROOT_CLICKHOUSE_ADDR: clickhouse:9000
       TAPROOT_GRAPH_DB_URL: postgres://taproot:taproot@postgres:5432/taproot

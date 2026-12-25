@@ -1,0 +1,614 @@
+{
+  "uid": "taproot-incident",
+  "title": "Incident",
+  "description": "One incident the root-cause engine found, with its evidence (M6 task 6, docs/decisions/0010): the cause and confidence, the broken path on the dependency graph, when each component turned abnormal, the cause's signals against their frozen normal, and one example trace. Pick an incident above or click one in the list at the bottom.",
+  "tags": [
+    "taproot",
+    "incidents"
+  ],
+  "schemaVersion": 39,
+  "editable": false,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "annotations": {
+    "list": [
+      {
+        "name": "Incident",
+        "enable": true,
+        "iconColor": "red",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "taproot-postgres"
+        },
+        "target": {
+          "refId": "Anno",
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT started_at AS time, coalesce(ended_at, now()) AS timeend,\n  'Incident #' || id || ': ' || cause || ' (' || confidence || ')' AS text, 'incident' AS tags\nFROM incidents WHERE id = $incident\nUNION ALL\nSELECT (e->>'Since')::timestamptz, NULL, e->>'Component' || ' turned abnormal (' || (e->>'Timing') || ')', 'effect'\nFROM (SELECT * FROM incidents WHERE id = $incident) i, jsonb_array_elements(i.explains) e\nORDER BY 1"
+        }
+      }
+    ]
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "incident",
+        "label": "Incident",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "taproot-postgres"
+        },
+        "refresh": 1,
+        "query": "SELECT id AS __value, '#' || id || ' ' || cause || ' · ' || confidence || ' · ' || to_char(started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') || ' UTC' || CASE WHEN ended_at IS NULL THEN ' · open' ELSE '' END AS __text FROM incidents ORDER BY id DESC",
+        "includeAll": false,
+        "multi": false,
+        "sort": 0
+      },
+      {
+        "name": "example_trace",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "taproot-postgres"
+        },
+        "refresh": 1,
+        "hide": 2,
+        "query": "SELECT example_trace FROM incidents WHERE id = $incident",
+        "includeAll": false,
+        "multi": false
+      },
+      {
+        "name": "finding",
+        "label": "Finding",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "taproot-postgres"
+        },
+        "refresh": 1,
+        "hide": 2,
+        "query": "SELECT f->>'Component' || '|' || (f->>'Signal') || '|' || (f->>'Detail') FROM incidents i, jsonb_array_elements(i.findings) f WHERE i.id = $incident",
+        "includeAll": true,
+        "multi": true,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "table",
+      "title": "What happened",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "taproot-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "taproot-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT cause, confidence,\n  CASE WHEN ended_at IS NULL THEN 'open' ELSE 'closed' END AS state,\n  started_at AS started, last_seen AS \"last abnormal\", ended_at AS ended,\n  extract(epoch FROM coalesce(ended_at, now()) - started_at)::bigint AS lasted,\n  (SELECT string_agg(r, '; ') FROM jsonb_array_elements_text(reasons) r) AS reasons,\n  baseline_set AS \"baseline set\", example_trace AS \"example trace\"\nFROM (SELECT * FROM incidents WHERE id = $incident) i"
+        }
+      ],
+      "description": "The incident record as the engine keeps it (internal/incident). Confidence and reasons come from the latest check that named the cause. Times are UTC.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "lasted"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "example trace"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in the Trace dashboard",
+                    "url": "/d/taproot-trace/trace?var-trace_id=${__value.raw}&${__url_time_range}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "confidence"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background"
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "high": {
+                        "color": "green",
+                        "index": 0
+                      },
+                      "medium": {
+                        "color": "yellow",
+                        "index": 1
+                      },
+                      "low": {
+                        "color": "orange",
+                        "index": 2
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "id": 1,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      }
+    },
+    {
+      "type": "nodeGraph",
+      "title": "Broken path",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "taproot-postgres"
+      },
+      "description": "The dependency graph seen in this time range. Red: the cause. Orange: what it explains. Yellow: a sick component the path runs through. Thick red arrows: the paths from each effect to the cause. Arrows are drawn as stored (publish/consume follow the data, tcp follows the dial), so a path may run against an arrow.",
+      "targets": [
+        {
+          "refId": "nodes",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "taproot-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH inc AS (SELECT * FROM incidents WHERE id = $incident),\neff AS (SELECT e->>'Component' AS name, min((e->>'Since')::timestamptz) AS since\n        FROM inc, jsonb_array_elements(inc.explains) e GROUP BY 1),\nhop AS (SELECT DISTINCT p.v AS name FROM inc, jsonb_array_elements(inc.explains) e, jsonb_array_elements_text(e->'Path') p(v)),\nrole AS (\n  SELECT cause AS name, 'cause' AS role, started_at AS since FROM inc\n  UNION ALL SELECT name, 'effect', since FROM eff WHERE name <> (SELECT cause FROM inc)\n  UNION ALL SELECT name, 'on path', NULL FROM hop\n    WHERE name <> (SELECT cause FROM inc) AND name NOT IN (SELECT name FROM eff)),\ne AS (SELECT * FROM edges WHERE last_seen >= $__timeFrom()),\nends AS (SELECT source AS name FROM e UNION SELECT target FROM e UNION SELECT name FROM role)\nSELECT n.name AS id, n.name AS title, n.kind AS subtitle,\n  coalesce(r.role || coalesce(' since ' || to_char(r.since AT TIME ZONE 'UTC', 'HH24:MI:SS'), ''), '') AS mainstat,\n  coalesce(r.role, '') AS detail__role,\n  CASE r.role WHEN 'cause' THEN '#E02F44' WHEN 'effect' THEN '#FF9830' WHEN 'on path' THEN '#FADE2A' ELSE '#8E8E8E' END AS color\nFROM ends x JOIN nodes n ON n.name = x.name LEFT JOIN role r ON r.name = n.name\nORDER BY n.name"
+        },
+        {
+          "refId": "edges",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "taproot-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH inc AS (SELECT * FROM incidents WHERE id = $incident),\nhops AS (\n  SELECT p.v AS a, lead(p.v) OVER (PARTITION BY e.i ORDER BY p.j) AS b\n  FROM inc, jsonb_array_elements(inc.explains) WITH ORDINALITY e(x, i),\n       jsonb_array_elements_text(e.x->'Path') WITH ORDINALITY p(v, j)),\npair AS (SELECT a, b FROM hops WHERE b IS NOT NULL UNION SELECT b, a FROM hops WHERE b IS NOT NULL),\ng AS (\n  SELECT source, target,\n    string_agg(DISTINCT CASE WHEN detail = '' THEN via ELSE via || ' ' || detail END, ', ') AS mainstat,\n    string_agg(DISTINCT CASE WHEN origin = 'span' THEN 'spans' ELSE 'connections' END, ' + ') AS secondarystat\n  FROM edges WHERE last_seen >= $__timeFrom() GROUP BY source, target)\nSELECT source || ' > ' || target AS id, source, target, mainstat, secondarystat,\n  (p.a IS NOT NULL) AS highlighted,\n  CASE WHEN p.a IS NOT NULL THEN '#E02F44' ELSE '#8E8E8E' END AS color,\n  CASE WHEN p.a IS NOT NULL THEN 4 ELSE 1 END AS thickness\nFROM g LEFT JOIN pair p ON p.a = g.source AND p.b = g.target\nORDER BY source, target"
+        }
+      ],
+      "options": {
+        "nodes": {
+          "mainStatUnit": "string"
+        },
+        "edges": {
+          "mainStatUnit": "string",
+          "secondaryStatUnit": "string"
+        }
+      },
+      "id": 2,
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 14,
+        "h": 16
+      }
+    },
+    {
+      "type": "table",
+      "title": "Timeline",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "taproot-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "taproot-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "WITH inc AS (SELECT * FROM incidents WHERE id = $incident)\nSELECT component, role, since AS \"turned abnormal\",\n  extract(epoch FROM since - (SELECT started_at FROM inc))::float AS \"seconds after cause\",\n  timing, path\nFROM (\n  SELECT cause AS component, 'cause' AS role, started_at AS since, '' AS timing, cause AS path FROM inc\n  UNION ALL\n  SELECT e->>'Component', 'effect', (e->>'Since')::timestamptz, e->>'Timing',\n    (SELECT string_agg(v, ' → ' ORDER BY j) FROM jsonb_array_elements_text(e->'Path') WITH ORDINALITY p(v, j))\n  FROM inc, jsonb_array_elements(inc.explains) e\n) t\nORDER BY since, role, component"
+        }
+      ],
+      "description": "When each component turned abnormal. A cause should turn abnormal first: 'after' means at least one bucket later (10 s for metrics, 1 min for spans), 'too close' within one bucket, 'before' earlier. Timing and paths come from the latest check.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "seconds after cause"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "gauge",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "min",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "id": 3,
+      "gridPos": {
+        "x": 14,
+        "y": 4,
+        "w": 10,
+        "h": 8
+      }
+    },
+    {
+      "type": "table",
+      "title": "Findings",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "taproot-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "taproot-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT f->>'Signal' || CASE WHEN f->>'Detail' <> '' THEN ' (' || (f->>'Detail') || ')' ELSE '' END AS signal,\n  f->>'Kind' AS kind, (f->>'Since')::timestamptz AS since, (f->>'Until')::timestamptz AS until,\n  round((f->>'Peak')::numeric, 2) AS \"peak (level) or latest (trend)\",\n  round((f->>'Mean')::numeric, 2) || ' ± ' || round((f->>'StdDev')::numeric, 2) AS \"normal: mean ± sd\",\n  round((f->>'Score')::numeric, 1) AS \"score (spreads)\"\nFROM (SELECT * FROM incidents WHERE id = $incident) i, jsonb_array_elements(i.findings) f\nORDER BY since"
+        }
+      ],
+      "description": "The cause's own abnormal signals, with the frozen normal they were compared with. Kept for good, so this stays when the raw data behind the charts (48 h) is gone.",
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "id": 4,
+      "gridPos": {
+        "x": 14,
+        "y": 12,
+        "w": 10,
+        "h": 8
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Against normal: ${finding}",
+      "datasource": {
+        "type": "datasource",
+        "uid": "-- Mixed --"
+      },
+      "repeat": "finding",
+      "repeatDirection": "h",
+      "maxPerRow": 2,
+      "description": "One of the cause's signals, bucketed as the detector reads it, with the frozen normal from the record: the mean (dashed) and mean ± 4 spreads, the line the detector calls abnormal. The shaded band is the incident.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "taproot-clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "timeseries",
+          "format": 0,
+          "rawSql": "WITH splitByChar('|', '${finding:raw}') AS f\nSELECT time, value FROM (\n  SELECT toStartOfInterval(ts, INTERVAL 10 SECOND) AS time,\n    avg(value) / if(f[2] = 'memory_anon_mb', 1048576, 1) AS value\n  FROM taproot.metrics\n  WHERE f[2] IN ('cpu_percent', 'memory_anon_mb')\n    AND metric = if(f[2] = 'cpu_percent', 'container_cpu_percent', 'container_memory_anon_bytes')\n    AND labels['container'] = f[1] AND $__timeFilter(ts)\n  GROUP BY time\n  UNION ALL\n  SELECT toStartOfInterval(ts, INTERVAL 10 SECOND) AS time, avg(total) AS value\n  FROM (SELECT ts, sum(value) AS total FROM taproot.metrics\n        WHERE f[2] = 'consumer_lag' AND metric = 'kafka_consumergroup_lag' AND labels['group'] = f[3] AND $__timeFilter(ts)\n        GROUP BY ts)\n  GROUP BY time\n  UNION ALL\n  SELECT toStartOfInterval(ts, INTERVAL 10 SECOND) AS time, avg(value) AS value\n  FROM taproot.metrics\n  WHERE f[2] = 'messages_in_per_sec' AND metric = 'kafka_topic_messages_per_sec' AND labels['topic'] = f[3] AND $__timeFilter(ts)\n  GROUP BY time\n  UNION ALL\n  SELECT toStartOfMinute(start) AS time,\n    if(f[2] = 'error_pct', countIf(status = 'error') / count() * 100, quantileExact(0.95)(duration_ns) / 1e6) AS value\n  FROM taproot.spans\n  WHERE f[2] IN ('error_pct', 'latency_p95_ms') AND service = f[1] AND kind IN ('server', 'consumer') AND $__timeFilter(start)\n  GROUP BY time\n  UNION ALL\n  SELECT time, value FROM (\n    SELECT toStartOfMinute(start) AS time, count() / 60 AS value\n    FROM taproot.spans\n    WHERE service = f[1] AND kind IN ('server', 'consumer') AND $__timeFilter(start)\n    GROUP BY time\n    ORDER BY time WITH FILL FROM toStartOfMinute($__fromTime) TO $__toTime STEP 60)\n  WHERE f[2] = 'requests_per_sec'\n)\nORDER BY time"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "taproot-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT t AS time, (f->>'Mean')::float AS normal,\n  (f->>'Mean')::float + 4 * (f->>'StdDev')::float AS \"abnormal above\",\n  (f->>'Mean')::float - 4 * (f->>'StdDev')::float AS \"abnormal below\"\nFROM (SELECT * FROM incidents WHERE id = $incident) i, jsonb_array_elements(i.findings) f, (VALUES ($__timeFrom()::timestamptz), ($__timeTo()::timestamptz)) v(t)\nWHERE f->>'Component' || '|' || (f->>'Signal') || '|' || (f->>'Detail') = '${finding:raw}'\nORDER BY t"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "spanNulls": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "value"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "${finding}"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "normal"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "abnormal above"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    4,
+                    4
+                  ]
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "abnormal below"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    4,
+                    4
+                  ]
+                }
+              },
+              {
+                "id": "custom.lineWidth",
+                "value": 1
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "id": 5,
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 9
+      }
+    },
+    {
+      "type": "traces",
+      "title": "Example trace ${example_trace}",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "taproot-clickhouse"
+      },
+      "description": "The slowest request among the cause's and its effects' services while the incident ran (store.ExampleTrace). Spans are kept 48 h.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "taproot-clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "traces",
+          "format": 3,
+          "rawSql": "WITH '${example_trace}' AS tid,\n  (SELECT min(start_min) FROM taproot.spans_trace_index WHERE trace_id = tid) AS lo,\n  (SELECT max(end_max) FROM taproot.spans_trace_index WHERE trace_id = tid) AS hi\nSELECT trace_id AS traceID, span_id AS spanID, parent_span_id AS parentSpanID,\n  service AS serviceName, name AS operationName,\n  multiply(toUnixTimestamp64Nano(start), 0.000001) AS startTime,\n  multiply(duration_ns, 0.000001) AS duration,\n  arrayMap(key -> map('key', key, 'value', attributes[key]), mapKeys(attributes)) AS tags,\n  arrayMap(key -> map('key', key, 'value', resource[key]), mapKeys(resource)) AS serviceTags,\n  kind, if(status = 'error', 2, 0) AS statusCode\nFROM taproot.spans\nWHERE trace_id = tid AND start >= lo AND start <= hi\nORDER BY start"
+        }
+      ],
+      "id": 6,
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 24,
+        "h": 14
+      }
+    },
+    {
+      "type": "table",
+      "title": "All incidents",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "taproot-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "taproot-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT id AS \"#\", cause, confidence,\n  CASE WHEN ended_at IS NULL THEN 'open' ELSE 'closed' END AS state,\n  started_at AS started, ended_at AS ended,\n  jsonb_array_length(explains) AS explains,\n  (extract(epoch FROM started_at) * 1000)::bigint - 600000 AS from_ms,\n  CASE WHEN ended_at IS NULL THEN 'now' ELSE ((extract(epoch FROM ended_at) * 1000)::bigint + 300000)::text END AS to_ms\nFROM incidents ORDER BY id DESC LIMIT 200"
+        }
+      ],
+      "description": "Every incident record, newest first. Click a number to open it, with the time range set around it.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "#"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open this incident",
+                    "url": "/d/taproot-incident/incident?var-incident=${__value.raw}&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "from_ms"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "to_ms"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "id": 7,
+      "gridPos": {
+        "x": 0,
+        "y": 43,
+        "w": 24,
+        "h": 8
+      }
+    }
+  ]
+}

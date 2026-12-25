@@ -1,4 +1,4 @@
-# Builds one Taproot Go program, picked by CMD (agent, processor or graph).
+# Builds one Taproot Go program, picked by CMD (agent, processor, graph or engine).
 #   docker build -f deploy/Dockerfile --build-arg CMD=agent .
 
 FROM golang:1.26.7-alpine AS build

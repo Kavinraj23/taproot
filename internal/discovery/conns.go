@@ -230,11 +230,7 @@ func ConnectionPoints(conns []Conn, procs []Process, containers []docker.Contain
 			if p.ContainerID == "" || !ok {
 				continue
 			}
-			name := c.ComposeService
-			if name == "" {
-				name = c.Name
-			}
-			e = &end{name: name, project: c.Project, kind: nodeKind(ps)}
+			e = &end{name: ContainerName(c), project: c.Project, kind: nodeKind(ps)}
 			for _, q := range ps {
 				if strings.HasPrefix(q.Name, "otelcol") {
 					e.collector = true
@@ -277,6 +273,16 @@ func ConnectionPoints(conns []Conn, procs []Process, containers []docker.Contain
 		})
 	}
 	return out
+}
+
+// ContainerName is the name Taproot gives a container everywhere it names one as a component:
+// graph nodes, connection points, per-container metrics. It's the compose service, or the
+// container name without one, which is also what the demo's spans call the service.
+func ContainerName(c docker.Container) string {
+	if c.ComposeService != "" {
+		return c.ComposeService
+	}
+	return c.Name
 }
 
 // nodeKind is what a namespace's processes make it in the graph (graph.Kind* values).

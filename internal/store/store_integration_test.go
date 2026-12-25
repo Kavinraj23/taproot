@@ -136,6 +136,12 @@ FROM `+s.rollupTable()+` GROUP BY metric, labels, minute ORDER BY labels['host']
 	return out
 }
 
+// recentMinute is a whole minute an hour ago. A fixed date would outlive the tables' retention, and
+// ClickHouse drops expired rows as they are inserted.
+func recentMinute() time.Time {
+	return time.Now().UTC().Truncate(time.Minute).Add(-time.Hour)
+}
+
 func pt(host string, at time.Time, v float64) model.Point {
 	return model.Point{Metric: "m", Labels: map[string]string{"host": host}, Timestamp: at, Value: v}
 }
@@ -175,7 +181,7 @@ func TestRollupValues(t *testing.T) {
 	if err := s.EnsureSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
-	m0 := time.Date(2026, 11, 11, 9, 30, 0, 0, time.UTC)
+	m0 := recentMinute()
 	m1 := m0.Add(time.Minute)
 	if err := s.Insert(ctx, []model.Point{
 		pt("h1", m0.Add(1*time.Second), 1), pt("h1", m0.Add(2*time.Second), 2), pt("h1", m0.Add(59*time.Second), 6),
@@ -196,7 +202,7 @@ func TestRollupSplitAcrossBatches(t *testing.T) {
 	if err := s.EnsureSchema(ctx); err != nil {
 		t.Fatal(err)
 	}
-	m0 := time.Date(2026, 11, 11, 9, 30, 0, 0, time.UTC)
+	m0 := recentMinute()
 	if err := s.Insert(ctx, []model.Point{pt("h1", m0.Add(10*time.Second), 4), pt("h1", m0.Add(11*time.Second), 8)}); err != nil {
 		t.Fatal(err)
 	}
@@ -215,9 +221,10 @@ func TestRollupLabelOrderDoesNotSplitSeries(t *testing.T) {
 	}
 	// ClickHouse Maps keep insertion order and Go maps iterate in random order, so one series
 	// arrives with its labels in different orders. Written in SQL to force both orders.
+	m0 := recentMinute().Format("2006-01-02 15:04")
 	if err := s.conn.Exec(ctx, `INSERT INTO `+s.table()+` (metric, labels, ts, value) VALUES
-  ('m', map('host','h1','service','v'), '2026-11-16 09:30:01', 1),
-  ('m', map('service','v','host','h1'), '2026-11-16 09:30:02', 3)`); err != nil {
+  ('m', map('host','h1','service','v'), '`+m0+`:01', 1),
+  ('m', map('service','v','host','h1'), '`+m0+`:02', 3)`); err != nil {
 		t.Fatal(err)
 	}
 	var series, count uint64

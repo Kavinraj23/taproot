@@ -12,6 +12,7 @@
 # See docs/decisions/0009-m5-dependency-graph.md ("Closing M5").
 set -uo pipefail
 cd "$(dirname "$0")/.."
+. scripts/compat.sh
 
 PG=deploy-postgres-1
 GRAPH=deploy-graph-1

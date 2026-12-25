@@ -3,6 +3,7 @@
 #   TAPROOT_DEMO_DIR (default ../otel-demo)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+. scripts/compat.sh
 ROOT="$(pwd)"
 DEMO_DIR="${TAPROOT_DEMO_DIR:-../otel-demo}"
 
@@ -20,9 +21,9 @@ echo "Starting OpenTelemetry demo..."
 # OTEL_COLLECTOR_CONFIG_EXTRAS swaps the demo's empty collector extras file for Taproot's, which
 # sends spans to the agent (docs/decisions/0008). Relative to the demo dir, so the path works the
 # same from Git Bash and Linux.
-EXTRAS="$(realpath --relative-to="$DEMO_DIR" "$ROOT/deploy/otel-demo/otelcol-config-extras.yml")"
+EXTRAS="$(rel_path "$ROOT/deploy/otel-demo/otelcol-config-extras.yml" "$DEMO_DIR")"
 # The order workers (M4 task 6) are built from worker/, named the same way.
-export TAPROOT_WORKER_DIR="$(realpath --relative-to="$DEMO_DIR" "$ROOT/worker")"
+export TAPROOT_WORKER_DIR="$(rel_path "$ROOT/worker" "$DEMO_DIR")"
 (
   cd "$DEMO_DIR"
   DEMO_VERSION=3.1.0 OTEL_COLLECTOR_CONFIG_EXTRAS="./$EXTRAS" docker compose --env-file .env --env-file .env.override \
