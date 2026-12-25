@@ -1,0 +1,2 @@
+# LF everywhere: a CRLF shell script does not run on macOS or Linux.
+* text=auto eol=lf

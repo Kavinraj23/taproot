@@ -2,6 +2,7 @@
 # Live checks that the OTel demo is up with Taproot's memory override.
 # Exit code 0 means every check passed.
 set -uo pipefail
+. "$(dirname "$0")/compat.sh"
 
 DEMO_URL="${DEMO_URL:-http://localhost:8080}"
 LIMIT=67108864 # 64 MiB, from deploy/otel-demo/compose.taproot.yaml

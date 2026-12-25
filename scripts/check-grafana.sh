@@ -7,6 +7,7 @@
 #   GRAFANA_AUTH (default admin:admin)
 set -uo pipefail
 cd "$(dirname "$0")"
+. ./compat.sh
 
 URL="${GRAFANA_URL:-http://localhost:3001}"
 AUTH="${GRAFANA_AUTH:-admin:admin}"

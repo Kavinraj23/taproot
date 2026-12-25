@@ -1,12 +1,16 @@
 .PHONY: build test lint up down check loss loss-proof graph-proof engine-proof
 
+# macOS has python3 but no python. The worker tests need worker/.venv (worker/README.md).
+PYTHON ?= $(shell command -v python || command -v python3)
+WORKER_PYTHON ?= $(or $(abspath $(firstword $(wildcard worker/.venv/bin/python worker/.venv/Scripts/python.exe))),$(PYTHON))
+
 build:
 	go build ./...
 
 test:
 	go test ./...
-	cd worker && python -m pytest
-	python -m unittest scripts/test_engine_proof.py
+	cd worker && $(WORKER_PYTHON) -m pytest
+	$(PYTHON) -m unittest scripts/test_engine_proof.py
 
 lint:
 	go vet ./...

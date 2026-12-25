@@ -26,6 +26,7 @@
 # find its services again, and the report says so.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+. scripts/compat.sh
 
 C="docker compose -f deploy/docker-compose.yml"
 DOWN=${DOWN:-60}
@@ -106,7 +107,7 @@ restart_agent() {
 # agent resend would deliver them. Sets replayed and replay_since.
 replay_spans() {
   local n; n=$(( REPLAY_PER_PARTITION * 3 ))
-  replay_since=$(date -u -d '-10 seconds' +%Y-%m-%dT%H:%M:%SZ)
+  replay_since=$(epoch_fmt $(( $(date +%s) - 10 )) %Y-%m-%dT%H:%M:%SZ)
   replayed=$(docker exec "$(cid redpanda)" sh -c \
     "rpk topic consume taproot.spans -o -$REPLAY_PER_PARTITION -n $n -f '%k\t%v\n' | tee /tmp/replay | rpk topic produce taproot.spans -f '%k\t%v\n' >/dev/null && wc -l < /tmp/replay")
   say "replayed ${replayed:-0} spans"
@@ -194,7 +195,7 @@ esac
 started=$(docker inspect -f '{{.State.StartedAt}}' "$(cid agent)" 2>/dev/null)
 after=""
 if [ -n "$started" ]; then
-  after=$(date -u -d "$started + 60 seconds" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
+  after=$(epoch_fmt $(( $(iso_epoch "$started") + 60 )) %Y-%m-%dT%H:%M:%SZ)
 fi
 if [ -n "$after" ]; then
   go run ./cmd/losscheck -after "$after" "$@"

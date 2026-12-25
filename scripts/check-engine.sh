@@ -18,6 +18,7 @@
 #   DEMO_DIR (default ../otel-demo)
 set -uo pipefail
 cd "$(dirname "$0")/.."
+. scripts/compat.sh
 
 DEMO_DIR="${DEMO_DIR:-../otel-demo}"
 FLAGFILE=src/flagd/demo.flagd.json
@@ -31,7 +32,7 @@ fail() { echo "FAIL  $1: $2"; failed=1; }
 note() { echo "      $1"; }
 q() { docker exec "$PG" psql -U taproot -d taproot -tA -c "$1"; }
 now() { date -u +%s; }
-hms() { date -u -d "@$1" +%H:%M:%S; }
+hms() { epoch_fmt "$1" %H:%M:%S; }
 
 restore() { git -C "$DEMO_DIR" checkout -- "$FLAGFILE" 2>/dev/null; }
 trap 'restore; echo "      flags restored"' EXIT
@@ -59,14 +60,17 @@ done
 [ ${#scenarios[@]} -eq 0 ] && scenarios=(ad kafka email-control email)
 
 # drill name -> "flag variant cause deadline-seconds"; flag "-" injects nothing (a control).
-declare -A DRILL=(
-  [ad]="adHighCpu on ad 300"
-  [kafka]="kafkaQueueProblems on kafka 360"
-  [email-control]="- - email 1200"
-  [email]="emailMemoryLeak 100x email 1500"
-)
+# A case, not an associative array: macOS ships bash 3.2.
+drill() {
+  case "$1" in
+    ad) echo "adHighCpu on ad 300" ;;
+    kafka) echo "kafkaQueueProblems on kafka 360" ;;
+    email-control) echo "- - email 1200" ;;
+    email) echo "emailMemoryLeak 100x email 1500" ;;
+  esac
+}
 for s in "${scenarios[@]}"; do
-  [ -n "${DRILL[$s]:-}" ] || { echo "unknown scenario '$s' (ad, kafka, email-control, email)" >&2; exit 2; }
+  [ -n "$(drill "$s")" ] || { echo "unknown scenario '$s' (ad, kafka, email-control, email)" >&2; exit 2; }
 done
 
 # Preconditions: change nothing if any fails.
@@ -78,7 +82,7 @@ fi
 running=$(docker inspect -f '{{.State.Running}}' "$ENGINE" 2>/dev/null)
 [ "$running" = "true" ] || { fail "precondition" "$ENGINE isn't running (docker compose up -d engine in deploy/)"; exit 1; }
 up=$(docker inspect -f '{{.State.StartedAt}}' "$ENGINE")
-[ "$(( $(now) - $(date -u -d "$up" +%s) ))" -ge 60 ] || { echo "      engine just started; waiting a minute"; sleep 60; }
+[ "$(( $(now) - $(iso_epoch "$up") ))" -ge 60 ] || { echo "      engine just started; waiting a minute"; sleep 60; }
 [ -n "$(q "SELECT id FROM baseline_sets WHERE active")" ] || { fail "precondition" "no active baseline (go run ./cmd/engine baseline ...)"; exit 1; }
 if ! wait_calm 600; then
   fail "precondition" "incidents are open before the first drill"
@@ -88,7 +92,7 @@ pass "preconditions: flags clean, engine running, baseline #$(q "SELECT id FROM 
 
 summary=()
 for s in "${scenarios[@]}"; do
-  read -r flag variant cause deadline <<<"${DRILL[$s]}"
+  read -r flag variant cause deadline <<<"$(drill "$s")"
   echo "== $s: $flag=$variant, expect $cause, deadline ${deadline}s"
   if [ "$flag" = "-" ]; then
     # Control: a fresh email (its memory climbs back by itself), no flag, watched for the deadline.
@@ -188,5 +192,5 @@ for n in v['notes']: print('      after calm, NOTE ' + n)"
 done
 
 echo "== summary"
-for l in "${summary[@]}"; do echo "      $l"; done
+for l in ${summary[@]+"${summary[@]}"}; do echo "      $l"; done
 exit $failed
