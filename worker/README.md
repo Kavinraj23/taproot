@@ -19,8 +19,8 @@ They start with `bash scripts/up.sh` (`deploy/otel-demo/compose.taproot.yaml`).
 ```sh
 cd worker
 python -m venv .venv
-.venv/Scripts/pip install -e ".[dev]"   # .venv/bin/ on Linux/macOS
-.venv/Scripts/python -m pytest -q
+.venv/bin/pip install -e ".[dev]"   # .venv/Scripts/ on Windows; needs Python 3.12 or 3.13
+.venv/bin/python -m pytest -q
 ```
 
 ## Regenerating `orders_pb2.py`

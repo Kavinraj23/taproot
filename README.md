@@ -2,25 +2,39 @@
 
 A mini observability system: discovers running services with no configuration, collects metrics and traces without losing data, and identifies the root cause of failures with evidence. See `docs/design.md`.
 
-Status: **M3 (lossless pipeline) done.** Kill the processor, ClickHouse, Redpanda or the agent for a minute and ClickHouse still ends up with every point exactly once: the agent keeps points in a disk buffer until Redpanda confirms them (hours of room, and it survives restarts), the processor marks a batch done only after storing it, and it skips points that are already stored. `make loss-proof` breaks each part in turn and checks. M2 (discovery and sensors: with no configuration, the agent finds the demo's Postgres, Valkey and Kafka and measures each every second; 1-second data kept 48 hours, 1-minute rollups 30 days) and M1 (walking skeleton alongside the OpenTelemetry demo) are done too.
+Status: **M6 (root-cause engine) built; next M8 (logs), then M9 (alerting).** Break the demo shop with one of its own failure switches and Taproot opens an incident naming the component at fault, with the evidence: what turned abnormal, when, against what normal, and the path from the cause to the symptoms.
+
+| Milestone | What works |
+| --- | --- |
+| M1 | One metric travels agent → Redpanda → processor → ClickHouse → Grafana |
+| M2 | With no configuration, the agent finds the demo's Postgres, Valkey and Kafka and measures each every second |
+| M3 | Kill any part of the pipeline for a minute: nothing lost, nothing stored twice |
+| M4 | Traces from the demo, plus hand-instrumented Python workers that carry a trace across Kafka |
+| M5 | A dependency graph learned from spans and connections, with nothing entered by hand |
+| M6 | Root cause named from frozen baselines, the graph and timing |
+| M8 | Logs linked to traces, as evidence in an incident (next) |
+| M9 | A notification when a root cause is found |
+| M7 (bonus) | Several machines, one agent each, on cloud VMs (`docs/decisions/0011`) |
 
 ## Run
 
-Needs Docker Desktop (WSL2) with the Docker VM capped at 6 GB. In `%UserProfile%\.wslconfig`:
+Needs Docker Desktop with at least 6 GB for its VM, Go, and Python 3.
 
-```
-[wsl2]
-memory=6GB
-autoMemoryReclaim=gradual
-```
+- **macOS:** Docker's default (about 8 GB on a 24 GB Mac) is enough: the whole stack uses about 4 GB. More is set in Docker Desktop → Settings → Resources.
+- **Windows (WSL2, 16 GB laptop):** cap the VM in `%UserProfile%\.wslconfig`, and run the scripts from Git Bash:
 
-Then, from Git Bash or any bash:
+  ```
+  [wsl2]
+  memory=6GB
+  autoMemoryReclaim=gradual
+  ```
 
 ```
 bash scripts/up.sh     # Taproot stack + the OTel demo (clones it to ../otel-demo at 3.1.0 if missing)
 bash scripts/down.sh   # stop everything; data volumes are kept
 make check             # or run scripts/check-{pipeline,grafana,demo,sensors,loss}.sh directly
 make loss-proof        # M3 proof, ~17 min: kill each pipeline part, check nothing lost or doubled
+make engine-proof      # M6 proof, ~75 min: break the shop three ways, check the engine names each cause
 bash scripts/check-sensors.sh --restart kafka   # also restart a demo container and time re-discovery
 ```
 
@@ -29,6 +43,8 @@ bash scripts/check-sensors.sh --restart kafka   # also restart a demo container 
 | Taproot Grafana (admin/admin) | http://localhost:3001 → Dashboards → Taproot → Services (Postgres, Valkey, Kafka) and Host CPU |
 | Demo shop | http://localhost:8080 |
 | Demo feature flags (failure scenarios) | http://localhost:8080/feature/ |
+
+The engine needs to know what normal looks like. On a fresh machine, leave the stack running calmly for about 40 minutes, then: `go run ./cmd/engine baseline -last 30m`.
 
 The demo runs without its own observability stack (OpenSearch, Jaeger, Prometheus, Grafana) so that everything fits in memory. See `docs/decisions/0004-demo-without-observability-stack.md`.
 

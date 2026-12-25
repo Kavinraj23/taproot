@@ -7,6 +7,11 @@
 - Write tests from the plan's test cases before implementing.
 - Explain what changed after each task.
 
+## Current direction (2026-12-25)
+
+- Priority: a working proof of concept through M9. Order: M6, M8 (logs), M9 (alerting). M7 (multi-machine) is a bonus milestone after M9, not started without the user asking (docs/decisions/0011).
+- Until M9 is done, don't stop for plans or understanding checks: record what was built and why in `docs/decisions/`. Comprehension checks for M6, M8 and M9 happen together at the end.
+
 ## Hand-written pieces
 
 Do not write these. Give hints instead (approach, pitfalls, pointers to the design doc), and let the user write the code. See the ownership table in `docs/design.md`.
