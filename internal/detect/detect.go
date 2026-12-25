@@ -63,6 +63,7 @@ type Params struct {
 	TrendMinR2    float64         // how straight the climb must be
 	TrendMinGrow  float64         // smallest growth over the window, in the signal's unit
 	TrendMinSDs   float64         // smallest growth over the window, in baseline spreads
+	TrendMinShare float64         // smallest growth over the window, as a share of the normal mean
 	TrendMinPoint int             // fewest buckets to fit a line through
 }
 
@@ -93,6 +94,9 @@ func Defaults() Params {
 		TrendMinR2:    0.8,
 		TrendMinGrow:  2,
 		TrendMinSDs:   5,
+		// 2 MB is a leak in a 50 MB service and nothing in a 137 MB one: flagd-ui drifting up
+		// 1.5% opened an incident (decision 0010, task 8). The email leak grew 12% in 5 minutes.
+		TrendMinShare: 0.05,
 		TrendMinPoint: 30,
 	}
 }
@@ -238,7 +242,7 @@ func trend(s baseline.Series, b baseline.Baseline, p Params) (Finding, bool) {
 	slope, r2 := fitLine(s.Times, s.Values)
 	growth := slope * s.Times[n-1].Sub(s.Times[0]).Seconds()
 	last := s.Values[n-1]
-	if r2 < p.TrendMinR2 || growth < p.TrendMinGrow || growth < p.TrendMinSDs*b.StdDev || last <= b.P99 {
+	if r2 < p.TrendMinR2 || growth < p.TrendMinGrow || growth < p.TrendMinSDs*b.StdDev || growth < p.TrendMinShare*b.Mean || last <= b.P99 {
 		return Finding{}, false
 	}
 	since := 0
