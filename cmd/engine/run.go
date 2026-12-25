@@ -1,0 +1,235 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"taproot/internal/baseline"
+	"taproot/internal/detect"
+	"taproot/internal/graph"
+	"taproot/internal/incident"
+	"taproot/internal/rootcause"
+	"taproot/internal/store"
+)
+
+// lookBack is how far back signals are read for a window of last: the window, plus WarmUp
+// before it, so a component that started inside the window can be told apart from one that
+// was there all along.
+func lookBack(last time.Duration) time.Duration { return last + detect.WarmUp }
+
+// judge is the step detect and the loop share: cut out what's warming up, then compare the
+// rest of the window's signals with the baseline. series covers [to-lookBack(last), to).
+// window is the window before the cut, so a component that just started still counts as watched.
+func judge(series []baseline.Series, normal []baseline.Baseline, to time.Time, last time.Duration) (window []baseline.Series, sick []detect.Sick) {
+	warm := detect.WarmingUp(series, to.Add(-lookBack(last)))
+	window = trim(series, to.Add(-last))
+	return window, detect.Detect(detect.TrimWarmingUp(window, warm, detect.WarmUp), normal, detect.Defaults())
+}
+
+// trim keeps each series' buckets that start at or after from.
+func trim(series []baseline.Series, from time.Time) []baseline.Series {
+	out := make([]baseline.Series, 0, len(series))
+	for _, s := range series {
+		i := 0
+		for i < len(s.Times) && s.Times[i].Before(from) {
+			i++
+		}
+		s.Times, s.Values = s.Times[i:], s.Values[i:]
+		out = append(out, s)
+	}
+	return out
+}
+
+// tickDeps is everything one check reads and writes, as functions so tests can fake them.
+type tickDeps struct {
+	baseline func(ctx context.Context) (baseline.Set, []baseline.Baseline, error)
+	series   func(ctx context.Context, from, to time.Time) ([]baseline.Series, error)
+	edges    func(ctx context.Context, since time.Time) ([]graph.Edge, error)
+	open     func(ctx context.Context) ([]incident.Incident, error)
+	apply    func(ctx context.Context, ch incident.Changes) ([]int64, error)
+	example  func(ctx context.Context, services []string, from, to time.Time) (string, error)
+}
+
+// tick is one check of the loop (M6 task 5): judge the last window, walk the graph to the
+// likely causes, and bring the incident records in line with them. It starts from the open
+// incidents in Postgres every time, so a restarted engine carries on with the same records.
+// Any read failing stores nothing: open incidents are never closed for lack of data.
+func tick(ctx context.Context, d tickDeps, now time.Time, last time.Duration) (incident.Changes, error) {
+	set, normal, err := d.baseline(ctx)
+	if err != nil {
+		return incident.Changes{}, err
+	}
+	series, err := d.series(ctx, now.Add(-lookBack(last)), now)
+	if err != nil {
+		return incident.Changes{}, err
+	}
+	_, sick := judge(series, normal, now, last)
+	edges, err := d.edges(ctx, now.Add(-graphMaxAge))
+	if err != nil {
+		return incident.Changes{}, fmt.Errorf("graph: %w", err)
+	}
+	causes := rootcause.Walk(sick, edges, rootcause.Defaults())
+	open, err := d.open(ctx)
+	if err != nil {
+		return incident.Changes{}, fmt.Errorf("open incidents: %w", err)
+	}
+	ch := incident.Plan(open, causes, now, incident.Defaults())
+	if len(ch.Open)+len(ch.Update)+len(ch.Close) == 0 {
+		return ch, nil
+	}
+	fill := func(in *incident.Incident) error {
+		services := []string{in.Cause}
+		for _, e := range in.Explains {
+			services = append(services, e.Component)
+		}
+		trace, err := d.example(ctx, services, in.StartedAt, now)
+		if err != nil {
+			return err
+		}
+		if trace != "" {
+			in.ExampleTrace = trace
+		}
+		in.BaselineSet = set.ID
+		return nil
+	}
+	for i := range ch.Open {
+		if err := fill(&ch.Open[i]); err != nil {
+			return incident.Changes{}, err
+		}
+	}
+	for i := range ch.Update {
+		if err := fill(&ch.Update[i]); err != nil {
+			return incident.Changes{}, err
+		}
+	}
+	ids, err := d.apply(ctx, ch)
+	if err != nil {
+		return incident.Changes{}, err
+	}
+	for i := range ch.Open {
+		if i < len(ids) {
+			ch.Open[i].ID = ids[i]
+		}
+	}
+	return ch, nil
+}
+
+// runLoop is `engine run`: a check every `every` until ctx ends. Trouble is logged when it
+// starts and when it clears; every opened, re-graded and closed incident is logged.
+func runLoop(ctx context.Context, every, last time.Duration) error {
+	ch, err := store.Open(ctx, clickhouseConfig())
+	if err != nil {
+		return err
+	}
+	defer ch.Close()
+	bs, err := openBaselines(ctx)
+	if err != nil {
+		return err
+	}
+	defer bs.Close()
+	incs, err := openIncidents(ctx)
+	if err != nil {
+		return err
+	}
+	defer incs.Close()
+	gs, err := graph.Open(ctx, graph.Config{URL: graphURL()})
+	if err != nil {
+		return err
+	}
+	defer gs.Close()
+
+	d := tickDeps{
+		baseline: bs.Active,
+		series:   ch.SignalSeries,
+		edges:    gs.Edges,
+		open:     func(ctx context.Context) ([]incident.Incident, error) { return incs.List(ctx, false) },
+		apply:    incs.Apply,
+		example:  ch.ExampleTrace,
+	}
+	log.Printf("engine: checking every %v over the last %v", every, last)
+	t := time.NewTicker(every)
+	defer t.Stop()
+	failing := ""
+	grade := map[int64]string{} // confidence last logged, so a change is logged once
+	for {
+		tctx, cancel := context.WithTimeout(ctx, every)
+		changes, err := tick(tctx, d, time.Now().UTC(), last)
+		cancel()
+		switch {
+		case err != nil && ctx.Err() == nil && err.Error() != failing:
+			log.Printf("engine: check failed, nothing stored, will retry: %v", err)
+			failing = err.Error()
+		case err == nil && failing != "":
+			log.Printf("engine: checks working again")
+			failing = ""
+		}
+		for _, in := range changes.Open {
+			log.Printf("incident #%d OPENED: %s since %s, confidence %s; %s", in.ID, in.Cause,
+				in.StartedAt.Format(time.TimeOnly), in.Confidence, strings.Join(in.Reasons, "; "))
+			grade[in.ID] = in.Confidence
+		}
+		for _, in := range changes.Update {
+			if grade[in.ID] != in.Confidence {
+				log.Printf("incident #%d %s: confidence now %s; %s", in.ID, in.Cause, in.Confidence, strings.Join(in.Reasons, "; "))
+				grade[in.ID] = in.Confidence
+			}
+		}
+		for _, in := range changes.Close {
+			log.Printf("incident #%d CLOSED: %s, %s to %s", in.ID, in.Cause, in.StartedAt.Format(time.TimeOnly), in.EndedAt.Format(time.TimeOnly))
+			delete(grade, in.ID)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+func openIncidents(ctx context.Context) (*incident.Store, error) {
+	s, err := incident.OpenStore(ctx, incident.Config{URL: graphURL()})
+	if err != nil {
+		return nil, err
+	}
+	if err := s.EnsureSchema(ctx); err != nil {
+		s.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// printIncidents is `engine incidents`: one block per incident, newest first.
+func printIncidents(out io.Writer, ins []incident.Incident) {
+	if len(ins) == 0 {
+		fmt.Fprintln(out, "no incidents")
+		return
+	}
+	for _, in := range ins {
+		state := "OPEN"
+		ended := "now"
+		if in.EndedAt != nil {
+			state, ended = "closed", in.EndedAt.Format(time.RFC3339)
+		}
+		fmt.Fprintf(out, "#%d %s  %s  %s → %s (last seen %s), confidence %s, baseline #%d\n", in.ID, state, in.Cause,
+			in.StartedAt.Format(time.RFC3339), ended, in.LastSeen.Format(time.TimeOnly), in.Confidence, in.BaselineSet)
+		w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+		for _, f := range in.Findings {
+			fmt.Fprintf(w, "  sick:\t%s %s\t%s\tpeak %.1f\tnormal %.1f ± %.1f\n", f.Signal, f.Detail, f.Kind, f.Peak, f.Mean, f.StdDev)
+		}
+		for _, e := range in.Explains {
+			fmt.Fprintf(w, "  explains:\t%s\t%s\t%s\n", e.Component, strings.Join(e.Path, " → "), e.Timing)
+		}
+		w.Flush()
+		for _, r := range in.Reasons {
+			fmt.Fprintf(out, "  because: %s\n", r)
+		}
+		if in.ExampleTrace != "" {
+			fmt.Fprintf(out, "  example request: go run ./cmd/trace %s\n", in.ExampleTrace)
+		}
+	}
+}

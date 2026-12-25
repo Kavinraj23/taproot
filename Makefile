@@ -1,4 +1,4 @@
-.PHONY: build test lint up down check loss loss-proof graph-proof
+.PHONY: build test lint up down check loss loss-proof graph-proof engine-proof
 
 build:
 	go build ./...
@@ -6,6 +6,7 @@ build:
 test:
 	go test ./...
 	cd worker && python -m pytest
+	python -m unittest scripts/test_engine_proof.py
 
 lint:
 	go vet ./...
@@ -38,3 +39,8 @@ loss-proof:
 # from spans and connections alone (a blank graph rebuilt from the data matches the live one).
 graph-proof:
 	bash scripts/check-graph.sh
+
+# M6 proof: break the shop three ways (ad CPU, Kafka flood, email memory leak), about an hour,
+# and check the engine names each cause by itself. One drill: bash scripts/check-engine.sh --scenario ad
+engine-proof:
+	bash scripts/check-engine.sh

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live checks for Taproot's Grafana setup. Exit code 0 means every check passed.
-# Checks 4, 6 and 7 need the pipeline (agent, processor, graph) running so recent data exists.
+# Checks 4, 6, 7 and 8 need the pipeline (agent, processor, graph) running so recent data exists.
 # The query-heavy checks live in scripts/grafana_queries.py.
 #
 #   GRAFANA_URL  (default http://localhost:3001)
@@ -44,7 +44,7 @@ done
 
 # 3-5 for each dashboard: "uid|title".
 for d in "taproot-host-cpu|Host CPU" "taproot-services|Services" "taproot-red|Service RED" \
-         "taproot-graph|Dependency graph" "taproot-trace|Trace"; do
+         "taproot-graph|Dependency graph" "taproot-trace|Trace" "taproot-incident|Incident"; do
   uid=${d%%|*}; title=${d#*|}
 
   # 3. Dashboard provisioned into the Taproot folder.
@@ -53,7 +53,8 @@ for d in "taproot-host-cpu|Host CPU" "taproot-services|Services" "taproot-red|Se
 
   # 4. Every panel query returns rows for the last 5 minutes (catches misspelt names and
   #    queries an upgrade broke), each through its own data source, variables resolved.
-  python grafana_queries.py panels "$uid" || failed=1
+  #    The Incident dashboard's panels need an incident's time range instead: check 8.
+  [ "$uid" = taproot-incident ] || python grafana_queries.py panels "$uid" || failed=1
 
   # 5. Exactly one of each dashboard, so restarts don't duplicate provisioned objects.
   n=$(get "/api/search?query=$(echo "$title" | sed 's/ /%20/g')&type=dash-db" | json "sum(1 for x in d if x['title'] == '$title')")
@@ -71,5 +72,9 @@ python grafana_queries.py graph || failed=1
 
 # 7. The trace view gets the whole trace, with the fields Grafana's trace panel needs.
 python grafana_queries.py trace || failed=1
+
+# 8. M6's incident view: the newest incident's summary, path, timeline, charts against normal,
+#    example trace and list entry all match its record (docs/decisions/0010, task 6).
+python grafana_queries.py incident || failed=1
 
 exit $failed
