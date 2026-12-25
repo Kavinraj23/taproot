@@ -198,7 +198,7 @@ def check_incident(iid=None):
     data, kept 48 h, is still there), shows the record's own evidence: summary, path, timeline,
     charts, trace."""
     which = "id = %d" % int(iid) if iid else "started_at > now() - interval '47 hours'"
-    recent = sql_rows(POSTGRES, """SELECT id, cause, confidence, explains::text AS explains, findings::text AS findings,
+    recent = sql_rows(POSTGRES, """SELECT id, cause, confidence, explains::text AS explains, findings::text AS findings, logs::text AS logs,
   example_trace, (extract(epoch FROM started_at) * 1000)::bigint - 600000 AS frm,
   (extract(epoch FROM coalesce(ended_at, now())) * 1000)::bigint + 300000 AS to_ms,
   (extract(epoch FROM started_at) * 1000)::bigint AS started_ms
@@ -283,6 +283,16 @@ FROM incidents WHERE """ + which + """ ORDER BY id DESC LIMIT 1""")
         report(len(tr) == n and n > 0, tag + " example trace %s: %d spans shown, %d stored" % (inc["example_trace"], len(tr), n))
     else:
         print("SKIP  %s example trace: the record has none" % tag)
+
+    # 8h (M8). The matching logs: the record's own, in its order, and every line of the example request.
+    logs = json.loads(inc["logs"])
+    shown = [(r["service"], r["message"], int(r["lines"])) for r in run("Matching logs")]
+    report(shown == [(l["Service"], l["Body"], int(l["Count"])) for l in logs],
+           tag + " shows its %d matching kinds of log line" % len(logs), "showed %d" % len(shown))
+    if inc["example_trace"]:
+        n = sql_rows(CLICKHOUSE, "SELECT count() AS n FROM taproot.logs WHERE trace_id = '%s'" % inc["example_trace"])
+        got_logs = run("Logs written by this request")
+        report(len(got_logs) == int(n[0]["n"]), tag + " example request's logs: %d shown, %s stored" % (len(got_logs), n[0]["n"]))
 
     # 8f. The list has it, and links to it.
     ids = [int(r["#"]) for r in run("All incidents")]
