@@ -139,6 +139,7 @@ services:
     build: { context: .., dockerfile: deploy/Dockerfile, args: { CMD: engine } }
     command: ["run"]
     environment:
+      TAPROOT_BROKERS: redpanda:29092  # to see whether the processor has caught up
       TAPROOT_CLICKHOUSE_ADDR: clickhouse:9000
       TAPROOT_GRAPH_DB_URL: postgres://taproot:taproot@postgres:5432/taproot
       # Alerts (M9). By default they go to mailpit below, a test inbox. To get real email, put

@@ -171,6 +171,20 @@ func TestTrendIgnoresSmallDriftOfBigService(t *testing.T) {
 	}
 }
 
+// D5c: a process that settled above its baseline and then leaks is dated from where the leak
+// starts, not from the start of the window (incident #22: 450 s before the leak was switched on).
+func TestTrendAboveBaselineDatedFromTheBend(t *testing.T) {
+	var vs []float64
+	for i := 0; i < 90; i++ { // 15 minutes: flat at 54 MB for 5, then +1.5 MB a minute
+		vs = append(vs, 54+0.2*math.Sin(float64(i))+math.Max(0, float64(i-30))*0.25)
+	}
+	f := one(t, Detect([]baseline.Series{ser("email", "memory_anon_mb", "", 10, vs...)}, []baseline.Baseline{emailMem}, Defaults()),
+		"email", "memory_anon_mb", KindTrend)
+	if d := f.Since.Sub(t0.Add(300 * time.Second)); d < -30*time.Second || d > 30*time.Second {
+		t.Errorf("trend since %v, want within 30s of %v", f.Since, t0.Add(300*time.Second))
+	}
+}
+
 // D5b: memory sitting flat above its baseline isn't a fever. After a restart, processes settle
 // at a different memory level than the long-running ones the baseline was learned from
 // (decision 0010, task 3: six components, up to 2.4× their normal, all flat). Only a climb is.
@@ -294,7 +308,7 @@ func TestThirdEpisodeAfterGap(t *testing.T) {
 	s := episodes([2]float64{400, 3}, [2]float64{20, 3}, [2]float64{400, 3}, [2]float64{90, 36}, [2]float64{350, 3})
 	// 90 is above p99 (80) but under the bar (25.8 + 4 × 17.6 = 96.2): outside normal, not abnormal.
 	f := one(t, Detect([]baseline.Series{s}, []baseline.Baseline{adCPU}, Defaults()), "ad", "cpu_percent", KindLevel)
-	cStart := t0.Add(450 * time.Second)
+	cStart := t0.Add(300 * time.Second)
 	if f.Since.Before(t0.Add(90*time.Second)) || f.Since.After(cStart) || f.Peak != 350 {
 		t.Errorf("finding = since %v peak %v; want C (peak 350), since after B's end (+90s) and at or before +450s", f.Since, f.Peak)
 	}

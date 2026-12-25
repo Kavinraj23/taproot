@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -28,10 +29,12 @@ func lookBack(last time.Duration) time.Duration { return last + detect.WarmUp }
 // judge is the step detect and the loop share: cut out what's warming up, then compare the
 // rest of the window's signals with the baseline. series covers [to-lookBack(last), to).
 // window is the window before the cut, so a component that just started still counts as watched.
-func judge(series []baseline.Series, normal []baseline.Baseline, to time.Time, last time.Duration) (window []baseline.Series, sick []detect.Sick) {
+//
+// starts holds when containers last restarted; their memory isn't judged for a while after.
+func judge(series []baseline.Series, starts map[string]time.Time, normal []baseline.Baseline, to time.Time, last time.Duration) (window []baseline.Series, sick []detect.Sick) {
 	warm := detect.WarmingUp(series, to.Add(-lookBack(last)))
 	window = trim(series, to.Add(-last))
-	return window, detect.Detect(detect.TrimWarmingUp(window, warm, detect.WarmUp), normal, detect.Defaults())
+	return window, detect.Detect(detect.TrimRestarted(detect.TrimWarmingUp(window, warm, detect.WarmUp), starts), normal, detect.Defaults())
 }
 
 // trim keeps each series' buckets that start at or after from.
@@ -53,8 +56,10 @@ const maxLogs = 10
 
 // tickDeps is everything one check reads and writes, as functions so tests can fake them.
 type tickDeps struct {
+	complete func(ctx context.Context, now time.Time) error // an error while stored data is behind (complete.go)
 	baseline func(ctx context.Context) (baseline.Set, []baseline.Baseline, error)
 	series   func(ctx context.Context, from, to time.Time) ([]baseline.Series, error)
+	starts   func(ctx context.Context, from, to time.Time) (map[string]time.Time, error)
 	edges    func(ctx context.Context, since time.Time) ([]graph.Edge, error)
 	open     func(ctx context.Context) ([]incident.Incident, error)
 	apply    func(ctx context.Context, ch incident.Changes) ([]int64, error)
@@ -67,6 +72,9 @@ type tickDeps struct {
 // incidents in Postgres every time, so a restarted engine carries on with the same records.
 // Any read failing stores nothing: open incidents are never closed for lack of data.
 func tick(ctx context.Context, d tickDeps, now time.Time, last time.Duration) (incident.Changes, error) {
+	if err := d.complete(ctx, now); err != nil {
+		return incident.Changes{}, err
+	}
 	set, normal, err := d.baseline(ctx)
 	if err != nil {
 		return incident.Changes{}, err
@@ -75,7 +83,11 @@ func tick(ctx context.Context, d tickDeps, now time.Time, last time.Duration) (i
 	if err != nil {
 		return incident.Changes{}, err
 	}
-	_, sick := judge(series, normal, now, last)
+	starts, err := d.starts(ctx, now.Add(-last-detect.MemoryWarmUp), now)
+	if err != nil {
+		return incident.Changes{}, err
+	}
+	_, sick := judge(series, starts, normal, now, last)
 	edges, err := d.edges(ctx, now.Add(-graphMaxAge))
 	if err != nil {
 		return incident.Changes{}, fmt.Errorf("graph: %w", err)
@@ -100,6 +112,11 @@ func tick(ctx context.Context, d tickDeps, now time.Time, last time.Duration) (i
 		}
 		if trace != "" {
 			in.ExampleTrace = trace
+		}
+		if len(in.Explains) == 0 {
+			// Nothing else is sick, but whatever talks to the cause may have said something: Kafka
+			// itself doesn't log that a consumer fell behind.
+			services = append(services, neighbours(in.Cause, edges)...)
 		}
 		logs, err := d.logs(ctx, services, in.ExampleTrace, in.StartedAt, now)
 		if err != nil {
@@ -133,6 +150,22 @@ func tick(ctx context.Context, d tickDeps, now time.Time, last time.Duration) (i
 	return ch, nil
 }
 
+// neighbours returns the components with an arrow to or from c, sorted.
+func neighbours(c string, edges []graph.Edge) []string {
+	var out []string
+	for _, e := range edges {
+		switch c {
+		case e.Source:
+			out = append(out, e.Target)
+		case e.Target:
+			out = append(out, e.Source)
+		}
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	return slices.DeleteFunc(out, func(o string) bool { return o == c })
+}
+
 // runLoop is `engine run`: a check every `every` until ctx ends. Trouble is logged when it
 // starts and when it clears; every opened, re-graded and closed incident is logged.
 func runLoop(ctx context.Context, every, last time.Duration) error {
@@ -160,9 +193,18 @@ func runLoop(ctx context.Context, every, last time.Duration) error {
 	}
 	defer gs.Close()
 
+	lag, closeLag, err := processorLag(strings.Split(envOr("TAPROOT_BROKERS", "localhost:9092"), ","))
+	if err != nil {
+		return err
+	}
+	defer closeLag()
+	g := &gate{lag: lag, newest: ch.NewestPoint}
+
 	d := tickDeps{
+		complete: g.check,
 		baseline: bs.Active,
 		series:   ch.SignalSeries,
+		starts:   ch.ContainerStarts,
 		edges:    gs.Edges,
 		open:     func(ctx context.Context) ([]incident.Incident, error) { return incs.List(ctx, false) },
 		apply:    incs.Apply,
@@ -203,6 +245,9 @@ func runLoop(ctx context.Context, every, last time.Duration) error {
 		tctx, cancel := context.WithTimeout(ctx, every)
 		changes, err := tick(tctx, d, time.Now().UTC(), last)
 		cancel()
+		if err != nil {
+			g.behind(time.Now()) // a store was unreachable: what it missed is still on its way
+		}
 		switch {
 		case err != nil && ctx.Err() == nil && err.Error() != failing:
 			log.Printf("engine: check failed, nothing stored, will retry: %v", err)

@@ -227,3 +227,33 @@ GROUP BY service, b ORDER BY service, b`, from.UTC().Truncate(SpanBucket), to.UT
 	}
 	return out, nil
 }
+
+// ContainerStarts returns when each container last (re)started in [from, to), for those that did.
+func (s *Store) ContainerStarts(ctx context.Context, from, to time.Time) (map[string]time.Time, error) {
+	rows, err := s.conn.Query(ctx, "SELECT labels['container'] AS c, max(ts) FROM "+s.table()+
+		" WHERE metric = 'container_started' AND ts >= ? AND ts < ? GROUP BY c", from.UTC().Truncate(time.Second), to.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("container starts: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var c string
+		var t time.Time
+		if err := rows.Scan(&c, &t); err != nil {
+			return nil, fmt.Errorf("container starts: %w", err)
+		}
+		out[c] = t.UTC()
+	}
+	return out, rows.Err()
+}
+
+// NewestPoint returns the time of the newest stored metric point (the zero time if there's none
+// in the last 48 hours).
+func (s *Store) NewestPoint(ctx context.Context) (time.Time, error) {
+	var t time.Time
+	if err := s.conn.QueryRow(ctx, "SELECT max(ts) FROM "+s.table()+" WHERE metric = 'container_cpu_percent'").Scan(&t); err != nil {
+		return time.Time{}, fmt.Errorf("newest point: %w", err)
+	}
+	return t.UTC(), nil
+}

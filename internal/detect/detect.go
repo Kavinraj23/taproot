@@ -233,7 +233,9 @@ func level(s baseline.Series, b baseline.Baseline, p Params, judge func(int) boo
 }
 
 // trend flags a steady, sizeable climb that ends above the normal range. Since is the bucket
-// after the last one still at or below the frozen p99: where the climb left normal.
+// after the last one still at or below the frozen p99: where the climb left normal. A process
+// that settled above the baseline after a restart has no such bucket; then it's the bend, where
+// a flat stretch turns into the climb.
 func trend(s baseline.Series, b baseline.Baseline, p Params) (Finding, bool) {
 	n := len(s.Values)
 	if n < p.TrendMinPoint {
@@ -245,12 +247,15 @@ func trend(s baseline.Series, b baseline.Baseline, p Params) (Finding, bool) {
 	if r2 < p.TrendMinR2 || growth < p.TrendMinGrow || growth < p.TrendMinSDs*b.StdDev || growth < p.TrendMinShare*b.Mean || last <= b.P99 {
 		return Finding{}, false
 	}
-	since := 0
+	since := -1
 	for i := n - 1; i >= 0; i-- {
 		if s.Values[i] <= b.P99 {
 			since = i + 1
 			break
 		}
+	}
+	if since < 0 {
+		since = bend(s.Values)
 	}
 	score := math.Inf(1)
 	if b.StdDev > 0 {
@@ -259,6 +264,28 @@ func trend(s baseline.Series, b baseline.Baseline, p Params) (Finding, bool) {
 	return Finding{Component: s.Component, Signal: s.Signal, Detail: s.Detail, Kind: KindTrend,
 		Since: s.Times[since], Until: s.Times[n-1].Add(time.Duration(s.BucketSeconds) * time.Second),
 		Peak: last, Mean: b.Mean, StdDev: b.StdDev, Score: score}, true
+}
+
+// bend returns the index where values turn from flat to climbing: the k for which "level until k,
+// then a straight line" fits best (least squares). 0 when they climb all the way.
+func bend(vs []float64) int {
+	n := float64(len(vs))
+	best, bestErr := 0, math.Inf(1)
+	for k := 0; k < len(vs)-1; k++ {
+		var sx, sy, sxx, sxy, syy float64
+		for i, y := range vs {
+			x := math.Max(0, float64(i-k))
+			sx, sy, sxx, sxy, syy = sx+x, sy+y, sxx+x*x, sxy+x*y, syy+y*y
+		}
+		dxx, dxy, dyy := sxx-sx*sx/n, sxy-sx*sy/n, syy-sy*sy/n
+		if dxx <= 0 {
+			continue
+		}
+		if e := dyy - dxy*dxy/dxx; e < bestErr-1e-9 {
+			best, bestErr = k, e
+		}
+	}
+	return best
 }
 
 // fitLine is ordinary least squares of values against seconds since the first time: the

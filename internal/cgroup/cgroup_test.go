@@ -196,3 +196,36 @@ func TestSamplerForgetsGoneContainers(t *testing.T) {
 		}
 	}
 }
+
+// A start is reported once when a container restarts (same ID, CPU total from 0 again) or
+// appears; not for what already ran when the agent started.
+func TestSamplerReportsStarts(t *testing.T) {
+	fsys := fstest.MapFS{}
+	names := map[string]string{id(1): "email", id(2): "ad"}
+	var s Sampler
+	starts := func(sec int) (out []string) {
+		pts, _ := s.Points(fsys, names, "docker-vm", t0.Add(time.Duration(sec)*time.Second))
+		for _, p := range pts {
+			if p.Metric == StartMetric {
+				out = append(out, p.Labels["container"])
+			}
+		}
+		return out
+	}
+	addDocker(fsys, id(1), 9_000_000, 1, 1)
+	if got := starts(0); got != nil {
+		t.Errorf("first tick: %v, want none", got)
+	}
+	addDocker(fsys, id(1), 100, 1, 1)
+	if got := starts(1); !reflect.DeepEqual(got, []string{"email"}) {
+		t.Errorf("restart: %v, want email", got)
+	}
+	addDocker(fsys, id(1), 200, 1, 1)
+	addDocker(fsys, id(2), 5, 1, 1)
+	if got := starts(2); !reflect.DeepEqual(got, []string{"ad"}) {
+		t.Errorf("new container: %v, want only ad", got)
+	}
+	if got := starts(3); got != nil {
+		t.Errorf("steady: %v, want none", got)
+	}
+}
