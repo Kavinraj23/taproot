@@ -1,4 +1,4 @@
-.PHONY: build test lint up down check loss loss-proof graph-proof engine-proof
+.PHONY: build test lint up down check loss loss-proof graph-proof engine-proof alert-proof
 
 # macOS has python3 but no python. The worker tests need worker/.venv (worker/README.md).
 PYTHON ?= $(shell command -v python || command -v python3)
@@ -48,3 +48,7 @@ graph-proof:
 # and check the engine names each cause by itself. One drill: bash scripts/check-engine.sh --scenario ad
 engine-proof:
 	bash scripts/check-engine.sh
+
+# M9 proof: flip the Kafka flag, get one email naming kafka, with the mail server down at first.
+alert-proof:
+	bash scripts/check-alerts.sh

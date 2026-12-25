@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"taproot/internal/graph"
 	"taproot/internal/incident"
 	"taproot/internal/model"
+	"taproot/internal/notify"
 	"taproot/internal/rootcause"
 	"taproot/internal/store"
 )
@@ -169,6 +171,29 @@ func runLoop(ctx context.Context, every, last time.Duration) error {
 			return ch.LogEvidence(ctx, services, trace, from, to, maxLogs)
 		},
 	}
+	mail, on, err := alertConfig(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if on {
+		as, err := notify.OpenStore(ctx, incident.Config{URL: graphURL()}, incs)
+		if err != nil {
+			return err
+		}
+		if err := as.EnsureSchema(ctx); err != nil {
+			as.Close()
+			return err
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			notify.Run(ctx, as, mail.Send, notify.Defaults(), log.Printf)
+		}()
+		defer func() { <-done; as.Close() }() // let a message in flight be noted as sent
+		log.Printf("alerts: emailing %d address(es) through %s", len(mail.To), mail.Addr)
+	} else {
+		log.Printf("alerts: off (set TAPROOT_SMTP_ADDR to turn them on)")
+	}
 	log.Printf("engine: checking every %v over the last %v", every, last)
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -207,6 +232,31 @@ func runLoop(ctx context.Context, every, last time.Duration) error {
 		case <-t.C:
 		}
 	}
+}
+
+// alertConfig reads where alerts go (M9). No TAPROOT_SMTP_ADDR means no alerts; settings that
+// could never work stop the engine at start-up rather than at the first incident.
+func alertConfig(getenv func(string) string) (notify.Email, bool, error) {
+	or := func(name, fallback string) string {
+		if v := getenv(name); v != "" {
+			return v
+		}
+		return fallback
+	}
+	e := notify.Email{Addr: getenv("TAPROOT_SMTP_ADDR"), User: getenv("TAPROOT_SMTP_USER"), Password: getenv("TAPROOT_SMTP_PASSWORD"),
+		From: or("TAPROOT_ALERT_FROM", "Taproot <taproot@localhost>"), GrafanaURL: or("TAPROOT_GRAFANA_URL", "http://localhost:3001")}
+	if e.Addr == "" {
+		return e, false, nil
+	}
+	for _, a := range strings.Split(getenv("TAPROOT_ALERT_TO"), ",") {
+		if a = strings.TrimSpace(a); a != "" {
+			e.To = append(e.To, a)
+		}
+	}
+	if err := e.Validate(); err != nil {
+		return e, false, fmt.Errorf("alert settings: %w", err)
+	}
+	return e, true, nil
 }
 
 func openIncidents(ctx context.Context) (*incident.Store, error) {

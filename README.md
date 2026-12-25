@@ -41,6 +41,7 @@ bash scripts/check-sensors.sh --restart kafka   # also restart a demo container 
 | What | Where |
 | --- | --- |
 | Taproot Grafana (admin/admin) | http://localhost:3001 → Dashboards → Taproot → Services (Postgres, Valkey, Kafka) and Host CPU |
+| Alert test inbox | http://localhost:8025 |
 | Demo shop | http://localhost:8080 |
 | Demo feature flags (failure scenarios) | http://localhost:8080/feature/ |
 
@@ -49,6 +50,20 @@ The engine needs to know what normal looks like. On a fresh machine, leave the s
 The demo runs without its own observability stack (OpenSearch, Jaeger, Prometheus, Grafana) so that everything fits in memory. See `docs/decisions/0004-demo-without-observability-stack.md`.
 
 On a 16 GB laptop, Windows itself is the tight side (about 0.5 GB free with the stack up), so close heavy apps such as browsers during demos. Measurements are in `docs/experiments/2026-11-04-memory-check.md`.
+
+## Alerts by email
+
+A minute after an incident opens, the engine emails the cause, the evidence and a link to the Incident dashboard, and again when it's over. Out of the box the mail goes to a test inbox on this machine: http://localhost:8025.
+
+To get real email, create `deploy/.env` (git ignores it) and restart the engine with `docker compose -f deploy/docker-compose.yml up -d engine`. For Gmail, the password is an app password (Google Account → Security → 2-Step Verification → App passwords), not your own:
+
+```
+TAPROOT_SMTP_ADDR=smtp.gmail.com:587
+TAPROOT_SMTP_USER=you@gmail.com
+TAPROOT_SMTP_PASSWORD=your-app-password
+TAPROOT_ALERT_FROM=you@gmail.com
+TAPROOT_ALERT_TO=you@gmail.com
+```
 
 ## Develop
 

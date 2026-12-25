@@ -212,3 +212,19 @@ func TestEpisodeGapMatchesResolveAfter(t *testing.T) {
 		t.Errorf("detect EpisodeGap %v, incident ResolveAfter %v; want equal", g, r)
 	}
 }
+
+func TestAlertConfig(t *testing.T) {
+	env := map[string]string{}
+	get := func(k string) string { return env[k] }
+	if _, on, err := alertConfig(get); on || err != nil {
+		t.Errorf("nothing set: on %v, %v; want off", on, err)
+	}
+	env["TAPROOT_SMTP_ADDR"] = "mailpit:1025"
+	if _, _, err := alertConfig(get); err == nil {
+		t.Error("no recipient: want an error at start-up")
+	}
+	env["TAPROOT_ALERT_TO"] = "a@example.test, b@example.test"
+	if e, on, err := alertConfig(get); !on || err != nil || len(e.To) != 2 {
+		t.Errorf("got %+v, %v, %v", e, on, err)
+	}
+}
