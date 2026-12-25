@@ -38,3 +38,49 @@ func TestGate(t *testing.T) {
 		ok(true, what+", 61 s after")
 	}
 }
+
+// The loop's view: checks every 30 s, each result handed back to the gate. Judging must resume
+// about a minute after the trouble ends, not never.
+func TestGateReopensInTheLoop(t *testing.T) {
+	now := time.Date(2026, 12, 25, 19, 14, 0, 0, time.UTC)
+	down := true
+	g := &gate{
+		lag: func(context.Context) (map[string]int64, error) {
+			if down {
+				return nil, errors.New("group is Empty")
+			}
+			return map[string]int64{"spans": 5}, nil
+		},
+		newest: func(context.Context) (time.Time, error) { return now, nil },
+	}
+	round := func(storeErr error) error {
+		err := g.check(context.Background(), now)
+		if err == nil {
+			err = storeErr
+		}
+		g.after(err, now)
+		now = now.Add(30 * time.Second)
+		return err
+	}
+	// failed at 0 s, waiting at 30 s, judging at 60 s
+	reopens := func(what string) {
+		t.Helper()
+		if err := round(nil); !errors.Is(err, errStragglers) {
+			t.Errorf("%s, 30 s after: err = %v, want the wait", what, err)
+		}
+		for i := 60; i <= 120; i += 30 {
+			if err := round(nil); err != nil {
+				t.Errorf("%s, %d s after: err = %v, want judging again", what, i, err)
+			}
+		}
+	}
+	if round(nil) == nil {
+		t.Fatal("judged while the group was Empty")
+	}
+	down = false
+	reopens("processor back")
+	if round(errors.New("clickhouse: no such host")) == nil {
+		t.Fatal("no error")
+	}
+	reopens("store back")
+}

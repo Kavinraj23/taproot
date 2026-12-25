@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -30,6 +31,19 @@ type gate struct {
 
 func (g *gate) behind(now time.Time) { g.lastBehind = now }
 
+// errStragglers is check's "nothing is wrong any more, but wait a little".
+var errStragglers = errors.New("data complete again, waiting for stragglers")
+
+// after takes a whole check's result. A store that couldn't be read may be missing data that's
+// still on its way, so the wait starts again. The wait itself isn't trouble: counting it as such
+// once restarted it on every check, and the engine judged nothing for two hours (decision 0010,
+// task 9).
+func (g *gate) after(err error, now time.Time) {
+	if err != nil && !errors.Is(err, errStragglers) {
+		g.behind(now)
+	}
+}
+
 // check returns why the data can't be judged yet, or nil.
 func (g *gate) check(ctx context.Context, now time.Time) error {
 	lag, err := g.lag(ctx)
@@ -53,7 +67,7 @@ func (g *gate) check(ctx context.Context, now time.Time) error {
 		return fmt.Errorf("data incomplete: no fresh points from the agent")
 	}
 	if now.Sub(g.lastBehind) < catchUpFor {
-		return fmt.Errorf("data complete again, waiting %v for stragglers", catchUpFor)
+		return errStragglers
 	}
 	return nil
 }

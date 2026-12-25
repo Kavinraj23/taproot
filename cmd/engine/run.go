@@ -51,6 +51,10 @@ func trim(series []baseline.Series, from time.Time) []baseline.Series {
 	return out
 }
 
+// blindWarn is how often the loop says that it still can't judge anything. An engine that stopped
+// judging looks just like a healthy shop: no incidents.
+const blindWarn = 5 * time.Minute
+
 // maxLogs is how many kinds of log line an incident keeps.
 const maxLogs = 10
 
@@ -240,18 +244,23 @@ func runLoop(ctx context.Context, every, last time.Duration) error {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	failing := ""
-	grade := map[int64]string{} // confidence last logged, so a change is logged once
+	judged, warned := time.Now(), time.Now() // the last check that worked, and the last word about it
+	grade := map[int64]string{}              // confidence last logged, so a change is logged once
 	for {
 		tctx, cancel := context.WithTimeout(ctx, every)
 		changes, err := tick(tctx, d, time.Now().UTC(), last)
 		cancel()
-		if err != nil {
-			g.behind(time.Now()) // a store was unreachable: what it missed is still on its way
+		g.after(err, time.Now())
+		if err == nil {
+			judged, warned = time.Now(), time.Now()
 		}
 		switch {
 		case err != nil && ctx.Err() == nil && err.Error() != failing:
 			log.Printf("engine: check failed, nothing stored, will retry: %v", err)
 			failing = err.Error()
+		case err != nil && ctx.Err() == nil && time.Since(warned) >= blindWarn:
+			log.Printf("engine: WARNING: nothing judged for %v: %v", time.Since(judged).Round(time.Second), err)
+			warned = time.Now()
 		case err == nil && failing != "":
 			log.Printf("engine: checks working again")
 			failing = ""

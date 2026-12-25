@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from engine_proof import quiet, verdict  # noqa: E402
+from engine_proof import blind_seconds, quiet, stamp_s, verdict  # noqa: E402
 
 FLAG_ON = 1000.0
 
@@ -79,6 +79,27 @@ class QuietTest(unittest.TestCase):
         v = quiet("email", [inc(11, "recommendation", 300)])
         self.assertTrue(v["ok"])
         self.assertIn("recommendation", v["notes"][0])
+
+
+class BlindSeconds(unittest.TestCase):
+    LOG = "\n".join([
+        "2026-12-25T19:13:59.1Z x engine: checking every 30s over the last 15m0s",
+        "2026-12-25T19:14:00.1Z x engine: check failed, nothing stored, will retry: group is Empty",
+        "2026-12-25T19:14:30.1Z x engine: check failed, nothing stored, will retry: waiting for stragglers",
+        "2026-12-25T19:15:00.1Z x engine: checks working again",
+        "2026-12-25T19:20:00.1Z x engine: check failed, nothing stored, will retry: no such host",
+    ])
+
+    def at(self, hms):
+        return stamp_s("2026-12-25T%s.0Z" % hms)
+
+    def test_counts_only_failing_time_in_the_window(self):
+        self.assertEqual(blind_seconds(self.LOG, self.at("19:13:00"), self.at("19:19:00")), 60)
+        self.assertEqual(blind_seconds(self.LOG, self.at("19:14:40"), self.at("19:19:00")), 20)
+        self.assertEqual(blind_seconds(self.LOG, self.at("19:16:00"), self.at("19:19:00")), 0)
+
+    def test_still_failing_counts_to_the_end(self):
+        self.assertEqual(blind_seconds(self.LOG, self.at("19:19:00"), self.at("19:50:00")), 1800)
 
 
 if __name__ == "__main__":
