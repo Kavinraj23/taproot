@@ -513,3 +513,33 @@ func TestREDSchema(t *testing.T) {
 		t.Errorf("%s has no %s TTL:\n%s", s.redTable(), want, ddl)
 	}
 }
+
+// Like TestStoredKeysOnlyTheBatchs, for spans.
+func TestStoredSpanKeysOnlyTheBatchs(t *testing.T) {
+	s, ctx := openSpanStore(t)
+	mk := func(i int) model.Span {
+		sp := threeSpans()[0]
+		sp.SpanID = fmt.Sprintf("%016x", i+1)
+		sp.Start = spanBase.Add(-2*time.Hour + time.Duration(i)*time.Second)
+		return sp
+	}
+	var stored []model.Span
+	for i := 0; i < 3600; i++ {
+		stored = append(stored, mk(i))
+	}
+	if err := s.InsertSpans(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	oldSp, newSp := mk(0), mk(3600)
+	got, err := s.storedSpanKeys(ctx, map[string]bool{oldSp.Service: true},
+		map[string]bool{oldSp.Key(): true, newSp.Key(): true}, []time.Time{oldSp.Start, newSp.Start})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got[oldSp.Key()] {
+		t.Errorf("storedSpanKeys returned %d keys, want only the batch's one stored span", len(got))
+	}
+	if n, err := s.InsertNewSpans(ctx, []model.Span{oldSp, newSp}); err != nil || n != 1 {
+		t.Errorf("InsertNewSpans = %d, %v; want 1, nil", n, err)
+	}
+}

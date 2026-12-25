@@ -48,7 +48,9 @@ services:
       CLICKHOUSE_PASSWORD: taproot
       CLICKHOUSE_DB: taproot
     ports: ["8123:8123", "9000:9000"]
-    volumes: ["clickhouse-data:/var/lib/clickhouse"]
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/low-memory.xml:/etc/clickhouse-server/config.d/low-memory.xml:ro
     ulimits:
       nofile: { soft: 262144, hard: 262144 }
     restart: unless-stopped

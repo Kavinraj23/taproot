@@ -434,3 +434,34 @@ func TestInsertNewRollupNotDoubled(t *testing.T) {
 		t.Fatalf("rollups = %+v, want one minute with count 2, sum 30", rows)
 	}
 }
+
+// After an outage one batch can mix points hours apart. The lookup must load only what the batch
+// could match, not every key stored in between: that once took all of the processor's memory,
+// and it restarted 114 times (docs/decisions/0010, task 8).
+func TestStoredKeysOnlyTheBatchs(t *testing.T) {
+	s, ctx := openTestStore(t)
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatal(err)
+	}
+	base := recentMinute().Add(-2 * time.Hour)
+	var between []model.Point
+	for i := 1; i < 3600; i++ {
+		between = append(between, pt("h1", base.Add(time.Duration(i)*time.Second), 1))
+	}
+	oldPt, newPt := pt("h1", base, 1), pt("h1", base.Add(time.Hour), 1)
+	sameSecond := pt("h2", base, 1) // stored in the batch's second, but not in the batch
+	if err := s.Insert(ctx, append(between, oldPt, sameSecond)); err != nil {
+		t.Fatal(err)
+	}
+	batch := map[string]bool{oldPt.Key(): true, newPt.Key(): true}
+	got, err := s.storedKeys(ctx, map[string]bool{oldPt.Metric: true}, batch, []time.Time{oldPt.Timestamp, newPt.Timestamp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !got[oldPt.Key()] {
+		t.Errorf("storedKeys returned %d keys, want only the batch's one stored point", len(got))
+	}
+	if n := insertNew(t, s, ctx, []model.Point{oldPt, newPt}); n != 1 {
+		t.Errorf("InsertNew wrote %d, want 1 (the new point)", n)
+	}
+}

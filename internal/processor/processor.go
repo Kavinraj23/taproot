@@ -16,6 +16,15 @@ import (
 
 const maxBackoff = 30 * time.Second
 
+// Limits on one batch, so catching up after an outage takes many small batches instead of one
+// of 47,433 points (seen 2026-12-25) that has to fit in the processor's 128 MB. Fetch sizes count
+// compressed bytes, so the record cap is needed as well (docs/decisions/0010, task 8).
+const (
+	maxBatchRecords   = 5000
+	fetchMaxBytes     = 1 << 20   // one fetch, all partitions
+	fetchMaxPartBytes = 256 << 10 // one partition's share of it
+)
+
 // Loop holds everything Run depends on, so tests can swap in fakes. T is what one record
 // decodes to: a metric point or (M4) a span. The rules are the same for both.
 type Loop[T any] struct {
@@ -182,6 +191,8 @@ func NewConsumer(brokers []string, topic, group string) (*kgo.Client, error) {
 		kgo.ConsumeTopics(topic),
 		kgo.ConsumeResetOffset(kgo.NewOffset().AtStart()), // first run reads what's already there
 		kgo.DisableAutoCommit(),
+		kgo.FetchMaxBytes(fetchMaxBytes),
+		kgo.FetchMaxPartitionBytes(fetchMaxPartBytes),
 	)
 }
 
@@ -193,10 +204,11 @@ func CommitFrom(cl *kgo.Client) func(ctx context.Context, recs []*kgo.Record) er
 	}
 }
 
-// PollFrom adapts a consumer client to Config.Poll.
+// PollFrom adapts a consumer client to Config.Poll, at most maxBatchRecords at a time. The rest
+// of a fetch stays in the client for the next poll.
 func PollFrom(cl *kgo.Client) func(ctx context.Context) ([]*kgo.Record, error) {
 	return func(ctx context.Context) ([]*kgo.Record, error) {
-		fetches := cl.PollFetches(ctx)
+		fetches := cl.PollRecords(ctx, maxBatchRecords)
 		var errs []error
 		fetches.EachError(func(topic string, partition int32, err error) {
 			if !errors.Is(err, context.Canceled) {

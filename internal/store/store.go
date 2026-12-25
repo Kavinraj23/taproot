@@ -4,6 +4,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -158,7 +159,7 @@ func (s *Store) InsertNew(ctx context.Context, pts []model.Point) (int, error) {
 	keys := make([]string, 0, len(pts))
 	seen := make(map[string]bool, len(pts))
 	metrics := map[string]bool{}
-	from, to := pts[0].Timestamp, pts[0].Timestamp
+	times := make([]time.Time, 0, len(pts))
 	for _, p := range pts {
 		k := p.Key()
 		if seen[k] {
@@ -168,15 +169,10 @@ func (s *Store) InsertNew(ctx context.Context, pts []model.Point) (int, error) {
 		fresh = append(fresh, p)
 		keys = append(keys, k)
 		metrics[p.Metric] = true
-		if p.Timestamp.Before(from) {
-			from = p.Timestamp
-		}
-		if p.Timestamp.After(to) {
-			to = p.Timestamp
-		}
+		times = append(times, p.Timestamp)
 	}
 
-	stored, err := s.storedKeys(ctx, metrics, from, to)
+	stored, err := s.storedKeys(ctx, metrics, seen, times)
 	if err != nil {
 		return 0, err
 	}
@@ -195,18 +191,34 @@ func (s *Store) InsertNew(ctx context.Context, pts []model.Point) (int, error) {
 	return len(out), nil
 }
 
-// storedKeys returns the Keys of stored points of these metrics between from and to.
-// clickhouse-go binds a time.Time parameter at second precision, so the bounds are whole
-// seconds that contain [from, to]; extra rows only cost a little reading.
-func (s *Store) storedKeys(ctx context.Context, metrics map[string]bool, from, to time.Time) (map[string]bool, error) {
+// batchSeconds returns the whole seconds that times fall in, each once, and the range [lo, hi)
+// that contains them all. clickhouse-go binds a time.Time parameter at second precision, so the
+// dedup lookups work in whole seconds.
+func batchSeconds(times []time.Time) (secs []int64, lo, hi time.Time) {
+	seen := make(map[int64]bool)
+	for _, t := range times {
+		if sec := t.Unix(); !seen[sec] {
+			seen[sec] = true
+			secs = append(secs, sec)
+		}
+	}
+	return secs, time.Unix(slices.Min(secs), 0).UTC(), time.Unix(slices.Max(secs)+1, 0).UTC()
+}
+
+// storedKeys returns which of the batch's Keys are already stored. metrics and times are the
+// batch's metrics and timestamps (at least one).
+//
+// It reads only the seconds the batch has points in, and keeps only the batch's keys. After an
+// outage a batch can hold points hours apart, and loading every key stored in between once took
+// all of the processor's memory. The range is there for ClickHouse, which can skip data by it.
+func (s *Store) storedKeys(ctx context.Context, metrics, batch map[string]bool, times []time.Time) (map[string]bool, error) {
 	names := make([]string, 0, len(metrics))
 	for m := range metrics {
 		names = append(names, m)
 	}
-	lo := from.UTC().Truncate(time.Second)
-	hi := to.UTC().Truncate(time.Second).Add(time.Second)
+	secs, lo, hi := batchSeconds(times)
 	rows, err := s.conn.Query(ctx, "SELECT metric, labels, ts FROM "+s.table()+
-		" WHERE metric IN ? AND ts >= ? AND ts < ?", names, lo, hi)
+		" WHERE metric IN ? AND ts >= ? AND ts < ? AND toUnixTimestamp(ts) IN ?", names, lo, hi, secs)
 	if err != nil {
 		return nil, fmt.Errorf("look up stored points: %w", err)
 	}
@@ -217,7 +229,9 @@ func (s *Store) storedKeys(ctx context.Context, metrics map[string]bool, from, t
 		if err := rows.Scan(&p.Metric, &p.Labels, &p.Timestamp); err != nil {
 			return nil, fmt.Errorf("scan stored point: %w", err)
 		}
-		out[p.Key()] = true
+		if k := p.Key(); batch[k] {
+			out[k] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("look up stored points: %w", err)
