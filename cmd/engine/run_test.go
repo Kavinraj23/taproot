@@ -11,6 +11,7 @@ import (
 	"taproot/internal/detect"
 	"taproot/internal/graph"
 	"taproot/internal/incident"
+	"taproot/internal/model"
 )
 
 var tickNow = time.Date(2026, 12, 2, 7, 25, 0, 0, time.UTC)
@@ -50,6 +51,9 @@ func fakeDeps(applied *[]incident.Changes) tickDeps {
 		example: func(_ context.Context, services []string, _, _ time.Time) (string, error) {
 			return "trace-for-" + strings.Join(services, ","), nil // echoes what it was asked for
 		},
+		logs: func(_ context.Context, services []string, trace string, from, to time.Time) ([]model.LogEvidence, error) {
+			return []model.LogEvidence{{Service: strings.Join(services, ","), TraceID: trace, First: from}}, nil
+		},
 	}
 }
 
@@ -69,17 +73,51 @@ func TestTickOpens(t *testing.T) {
 	}
 }
 
+// The incident keeps the matching logs, asked for by the services, trace and start it has. An
+// update that finds none (raw logs are gone after 48 hours) keeps the ones it had.
+func TestTickLogs(t *testing.T) {
+	var applied []incident.Changes
+	d := fakeDeps(&applied)
+	ch, err := tick(context.Background(), d, tickNow, 15*time.Minute)
+	if err != nil || len(ch.Open) != 1 {
+		t.Fatalf("%+v, %v", ch, err)
+	}
+	in := ch.Open[0]
+	if len(in.Logs) != 1 || in.Logs[0].Service != "kafka" || in.Logs[0].TraceID != in.ExampleTrace || !in.Logs[0].First.Equal(in.StartedAt) {
+		t.Errorf("logs %+v", in.Logs)
+	}
+	d.open = func(context.Context) ([]incident.Incident, error) { return []incident.Incident{in}, nil }
+	d.logs = func(context.Context, []string, string, time.Time, time.Time) ([]model.LogEvidence, error) {
+		return nil, nil
+	}
+	ch, err = tick(context.Background(), d, tickNow, 15*time.Minute)
+	if err != nil || len(ch.Update) != 1 || len(ch.Update[0].Logs) != 1 {
+		t.Errorf("after an empty lookup: %+v, %v; want the old line kept", ch.Update, err)
+	}
+	applied = nil
+	d.logs = func(context.Context, []string, string, time.Time, time.Time) ([]model.LogEvidence, error) {
+		return nil, errors.New("down")
+	}
+	if _, err := tick(context.Background(), d, tickNow, 15*time.Minute); err == nil || len(applied) != 0 {
+		t.Errorf("logs down: err %v, applied %v", err, applied)
+	}
+}
+
 // T2 and T3: nothing is stored when data or the baseline is missing; open incidents are
 // left as they are, never closed for lack of data.
 func TestTickFailures(t *testing.T) {
 	var applied []incident.Changes
 	d := fakeDeps(&applied)
-	d.series = func(context.Context, time.Time, time.Time) ([]baseline.Series, error) { return nil, errors.New("clickhouse down") }
+	d.series = func(context.Context, time.Time, time.Time) ([]baseline.Series, error) {
+		return nil, errors.New("clickhouse down")
+	}
 	if _, err := tick(context.Background(), d, tickNow, 15*time.Minute); err == nil || len(applied) != 0 {
 		t.Errorf("clickhouse down: err %v, applied %v; want an error and nothing applied", err, applied)
 	}
 	d = fakeDeps(&applied)
-	d.baseline = func(context.Context) (baseline.Set, []baseline.Baseline, error) { return baseline.Set{}, nil, baseline.ErrNoBaseline }
+	d.baseline = func(context.Context) (baseline.Set, []baseline.Baseline, error) {
+		return baseline.Set{}, nil, baseline.ErrNoBaseline
+	}
 	if _, err := tick(context.Background(), d, tickNow, 15*time.Minute); !errors.Is(err, baseline.ErrNoBaseline) || len(applied) != 0 {
 		t.Errorf("no baseline: err %v, applied %v", err, applied)
 	}

@@ -39,6 +39,10 @@ func main() {
 		log.Fatalf("%v", err)
 	}
 
+	if err := db.EnsureLogSchema(openCtx); err != nil {
+		log.Fatalf("%v", err)
+	}
+
 	brokers := strings.Split(envOr("TAPROOT_BROKERS", "localhost:9092"), ",")
 	topic := envOr("TAPROOT_TOPIC", "taproot.metrics")
 	consumer, err := processor.NewConsumer(brokers, topic, "taproot-processor")
@@ -56,8 +60,28 @@ func main() {
 	}
 	defer spanConsumer.Close()
 
+	// Logs (M8), the same way.
+	logTopic := envOr("TAPROOT_LOG_TOPIC", "taproot.logs")
+	logConsumer, err := processor.NewConsumer(brokers, logTopic, "taproot-processor-logs")
+	if err != nil {
+		log.Fatalf("redpanda consumer (logs): %v", err)
+	}
+	defer logConsumer.Close()
+
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		log.Printf("processor reading %s at %v into taproot.logs", logTopic, brokers)
+		processor.Run(ctx, processor.Loop[model.Log]{
+			Poll:   processor.PollFrom(logConsumer),
+			Decode: processor.DecodeLog,
+			Write:  writeNewLogs(db),
+			Commit: processor.CommitFrom(logConsumer),
+			Wait:   processor.Sleep,
+			Logf:   func(format string, args ...any) { log.Printf("logs: "+format, args...) },
+		})
+	}()
 	go func() {
 		defer wg.Done()
 		log.Printf("processor reading %s at %v into taproot.metrics", topic, brokers)
@@ -84,6 +108,20 @@ func main() {
 	}()
 	wg.Wait()
 	log.Printf("processor stopped")
+}
+
+// writeNewLogs stores only log lines not already stored.
+func writeNewLogs(db *store.Store) func(ctx context.Context, logs []model.Log) error {
+	return func(ctx context.Context, logs []model.Log) error {
+		n, err := db.InsertNewLogs(ctx, logs)
+		if err != nil {
+			return err
+		}
+		if skipped := len(logs) - n; skipped > 0 {
+			log.Printf("skipped %d of %d log lines: already stored", skipped, len(logs))
+		}
+		return nil
+	}
 }
 
 // writeNewSpans stores only spans not already stored, like writeNew does for points.

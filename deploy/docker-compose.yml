@@ -24,8 +24,8 @@ services:
       retries: 12
 
   # Creates Taproot's topics once Redpanda is up, so nothing relies on auto-creation.
-  # taproot.metrics is keyed by series and taproot.spans by trace ID, so 3 partitions still
-  # keep each series (and each trace) in order. Every topic must come out OK or already exist.
+  # taproot.metrics is keyed by series and taproot.spans by trace ID, taproot.logs by
+  # service, so 3 partitions still keep each series, trace and service in order. Every topic must come out OK or already exist.
   redpanda-init:
     image: docker.redpanda.com/redpandadata/redpanda:v24.3.11
     depends_on:
@@ -33,7 +33,7 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
-        for t in taproot.metrics taproot.spans; do
+        for t in taproot.metrics taproot.spans taproot.logs; do
           out=$$(rpk topic create $$t -p 3 -X brokers=redpanda:29092 2>&1);
           echo "$$out";
           echo "$$out" | grep -Eq 'OK|TOPIC_ALREADY_EXISTS' || exit 1;
@@ -54,7 +54,7 @@ services:
     ulimits:
       nofile: { soft: 262144, hard: 262144 }
     restart: unless-stopped
-    mem_limit: 1g
+    mem_limit: 1536m  # 1g ran out with logs added (docs/decisions/0012)
     healthcheck:
       test: ["CMD", "clickhouse-client", "--user", "taproot", "--password", "taproot", "-q", "SELECT 1"]
       interval: 5s
@@ -79,7 +79,8 @@ services:
     # agent-buffer is the disk buffer (internal/spool): points and spans wait there while
     # Redpanda is down, and survive an agent restart. Points are capped at TAPROOT_BUFFER_MAX_MB
     # (256 MB, ~9 hours); spans, in their own folder, at TAPROOT_SPAN_BUFFER_MAX_MB (1 GB, ~2
-    # hours at ~112 spans/s x 1.35 KB, measured 2026-11-23).
+    # hours at ~112 spans/s x 1.35 KB, measured 2026-11-23); logs at TAPROOT_LOG_BUFFER_MAX_MB
+    # (512 MB).
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - agent-buffer:/var/lib/taproot/buffer

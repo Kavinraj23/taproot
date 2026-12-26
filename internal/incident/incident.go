@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"taproot/internal/detect"
+	"taproot/internal/model"
 	"taproot/internal/rootcause"
 )
 
@@ -24,9 +25,10 @@ type Incident struct {
 	Confidence   string
 	Reasons      []string
 	Explains     []rootcause.Effect
-	Findings     []detect.Finding // the cause's own sick signals, with their numbers against normal
-	ExampleTrace string           // one request through the sick services (the slowest), or ""
-	BaselineSet  int64            // the baseline it was judged against
+	Findings     []detect.Finding    // the cause's own sick signals, with their numbers against normal
+	Logs         []model.LogEvidence // the log lines that match it (M8), kept past the raw logs' 48 hours
+	ExampleTrace string              // one request through the sick services (the slowest), or ""
+	BaselineSet  int64               // the baseline it was judged against
 }
 
 // Open reports whether the incident is still going.

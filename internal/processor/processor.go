@@ -60,6 +60,26 @@ func DecodeSpan(r *kgo.Record) (model.Span, error) {
 	return s, nil
 }
 
+// DecodeLog turns a record into a log line, rejecting records that couldn't be stored or
+// deduplicated.
+func DecodeLog(r *kgo.Record) (model.Log, error) {
+	var l model.Log
+	if err := json.Unmarshal(r.Value, &l); err != nil {
+		return l, fmt.Errorf("decode log: %w", err)
+	}
+	switch {
+	case l.ID == "":
+		return l, errors.New("decode log: missing id")
+	case l.Service == "":
+		return l, errors.New("decode log: empty service")
+	case l.Time.IsZero():
+		return l, errors.New("decode log: missing ts")
+	case l.TraceID != "" && !model.ValidTraceID(l.TraceID):
+		return l, fmt.Errorf("decode log: bad trace_id %q", l.TraceID)
+	}
+	return l, nil
+}
+
 // Decode turns a record into a point, rejecting records that would make a meaningless row.
 func Decode(r *kgo.Record) (model.Point, error) {
 	var p model.Point

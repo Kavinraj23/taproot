@@ -334,6 +334,137 @@
       }
     },
     {
+      "type": "table",
+      "title": "Matching logs",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "taproot-postgres"
+      },
+      "description": "Log lines from the cause's and its effects' services while the incident ran: warnings and errors, and everything the example request wrote. Lines differing only in numbers and IDs are one row. 'new' lines weren't there in the 10 minutes before. Saved in the incident record, so they outlive the raw logs (48 h). Chosen by store.LogEvidence.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "taproot-postgres"
+          },
+          "editorMode": "code",
+          "rawQuery": true,
+          "format": "table",
+          "rawSql": "SELECT l->>'Service' AS service, l->>'Severity' AS severity, (l->>'Count')::bigint AS lines,\n  CASE WHEN (l->>'Before')::bigint = 0 THEN 'new' ELSE (l->>'Before') || ' in the 10 min before' END AS \"seen before?\",\n  (l->>'First')::timestamptz AS first, l->>'Body' AS message,\n  CASE WHEN (l->>'OnTrace')::boolean THEN 'yes' ELSE '' END AS \"example request\", l->>'TraceID' AS \"trace\"\nFROM (SELECT * FROM incidents WHERE id = $incident) i, jsonb_array_elements(i.logs) WITH ORDINALITY e(l, n)\nORDER BY n"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "service"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 130
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "severity"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "lines"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 70
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "seen before?"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "first"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "example request"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "trace"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open this request's trace",
+                    "url": "/d/taproot-trace?var-trace_id=${__value.raw}"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          }
+        ]
+      },
+      "id": 8,
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 24,
+        "h": 9
+      }
+    },
+    {
       "type": "timeseries",
       "title": "Against normal: ${finding}",
       "datasource": {
@@ -497,7 +628,7 @@
       "id": 5,
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 29,
         "w": 24,
         "h": 9
       }
@@ -526,9 +657,95 @@
       "id": 6,
       "gridPos": {
         "x": 0,
-        "y": 29,
+        "y": 38,
         "w": 24,
         "h": 14
+      }
+    },
+    {
+      "type": "table",
+      "title": "Logs written by this request",
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "taproot-clickhouse"
+      },
+      "description": "Every log line carrying this trace's ID, across services (linked by trace ID). Kept 48 h.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "taproot-clickhouse"
+          },
+          "editorType": "sql",
+          "queryType": "table",
+          "format": 1,
+          "rawSql": "WITH '${example_trace}' AS tid,\n  (SELECT min(start_min) FROM taproot.spans_trace_index WHERE trace_id = tid) AS lo,\n  (SELECT max(end_max) FROM taproot.spans_trace_index WHERE trace_id = tid) AS hi\nSELECT ts AS time, service, severity, body AS message, span_id AS span\nFROM taproot.logs\nWHERE trace_id = tid AND tid != '' AND ts >= lo - INTERVAL 1 MINUTE AND ts <= hi + INTERVAL 1 MINUTE\nORDER BY ts"
+        }
+      ],
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "time"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 190
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "service"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 150
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "severity"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 80
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "span"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 170
+              }
+            ]
+          }
+        ]
+      },
+      "id": 9,
+      "gridPos": {
+        "x": 0,
+        "y": 52,
+        "w": 24,
+        "h": 8
       }
     },
     {
@@ -605,7 +822,7 @@
       "id": 7,
       "gridPos": {
         "x": 0,
-        "y": 43,
+        "y": 60,
         "w": 24,
         "h": 8
       }

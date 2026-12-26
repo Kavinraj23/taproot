@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"taproot/internal/detect"
+	"taproot/internal/model"
 	"taproot/internal/rootcause"
 )
 
@@ -53,6 +54,8 @@ func full() Incident {
 			Since: since, Peak: 2121, Mean: 0.2, StdDev: 1.1, Score: 424.2}},
 		ExampleTrace: "4bf92f3577b34da6a3ce929d0e0e4736",
 		BaselineSet:  4,
+		Logs: []model.LogEvidence{{Service: "checkout", Severity: "error", Body: "order \"7\" failed", TraceID: "abc",
+			First: t0, Count: 3, Before: 1, OnTrace: true}},
 	}
 }
 

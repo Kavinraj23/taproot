@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks that every point and span in Redpanda reached ClickHouse exactly once, and that no
-# heartbeat series went silent (M3, spans since M4). Exit code 0 means all clear.
+# Checks that every point, span and log line in Redpanda reached ClickHouse exactly once, and that no
+# heartbeat series went silent (M3, spans since M4, log lines since M8). Exit code 0 means all clear.
 #
 #   bash scripts/check-loss.sh                       check the last 10 minutes
 #   bash scripts/check-loss.sh -window 30m           any losscheck flag passes through
@@ -48,19 +48,21 @@ wait_ready() {
   say "$1 not ready after 3 minutes"; return 1
 }
 
-# Waits until the processor's consumer groups (metrics and spans) have caught up. It commits
+# Waits until the processor's consumer groups (metrics, spans and logs) have caught up. It commits
 # after every batch, so lag reads close to 0; under 500 allows for records arriving meanwhile.
 wait_caught_up() {
-  local m s
+  local m s l
   for _ in $(seq 1 120); do
     m=$(docker exec "$(cid redpanda)" rpk group describe taproot-processor 2>/dev/null | awk '$1 == "TOTAL-LAG" {print $2}')
     s=$(docker exec "$(cid redpanda)" rpk group describe taproot-processor-spans 2>/dev/null | awk '$1 == "TOTAL-LAG" {print $2}')
-    if [[ "$m" =~ ^[0-9]+$ ]] && [[ "$s" =~ ^[0-9]+$ ]] && [ "$m" -lt 500 ] && [ "$s" -lt 500 ]; then
-      say "processor caught up (lag: metrics $m, spans $s)"; return 0
+    l=$(docker exec "$(cid redpanda)" rpk group describe taproot-processor-logs 2>/dev/null | awk '$1 == "TOTAL-LAG" {print $2}')
+    if [[ "$m" =~ ^[0-9]+$ ]] && [[ "$s" =~ ^[0-9]+$ ]] && [[ "$l" =~ ^[0-9]+$ ]] &&
+       [ "$m" -lt 500 ] && [ "$s" -lt 500 ] && [ "$l" -lt 500 ]; then
+      say "processor caught up (lag: metrics $m, spans $s, logs $l)"; return 0
     fi
     sleep 2
   done
-  say "processor still behind after 4 minutes (lag: metrics ${m:-unknown}, spans ${s:-unknown})"; return 1
+  say "processor still behind after 4 minutes (lag: metrics ${m:-unknown}, spans ${s:-unknown}, logs ${l:-unknown})"; return 1
 }
 
 # Prints "<sent> <gave_up> <queue>" for the collector's exporter to the agent, or nothing if
@@ -70,8 +72,8 @@ collector_counts() {
   out=$(docker run --rm --network opentelemetry-demo "$CURL_IMAGE" -s -m 10 http://otel-collector:8888/metrics 2>/dev/null)
   [ -z "$out" ] && return 1
   echo "$out" | awk '/exporter="otlp_http\/taproot"/ {
-      if ($1 ~ /^otelcol_exporter_sent_spans/) s += $NF
-      else if ($1 ~ /^otelcol_exporter_(send|enqueue)_failed_spans/) f += $NF
+      if ($1 ~ /^otelcol_exporter_sent_(spans|log_records)/) s += $NF
+      else if ($1 ~ /^otelcol_exporter_(send|enqueue)_failed_(spans|log_records)/) f += $NF
       else if ($1 ~ /^otelcol_exporter_queue_size/) q += $NF
     } END { printf "%d %d %d\n", s, f, q }'
 }
@@ -89,9 +91,9 @@ check_collector() {
     echo "FAIL  S0 collector restarted during the scenario: its counters reset, so this can't be checked"; return 1
   fi
   if [ "$fail1" -eq "$fail0" ] && [ "$queue" -eq 0 ]; then
-    echo "PASS  S0 collector gave up on 0 spans (sent $(( sent1 - sent0 )) during the scenario, queue empty)"; return 0
+    echo "PASS  S0 collector gave up on 0 spans and log lines (sent $(( sent1 - sent0 )) during the scenario, queue empty)"; return 0
   fi
-  echo "FAIL  S0 collector gave up on $(( fail1 - fail0 )) spans, queue $queue (sent $(( sent1 - sent0 )))"; return 1
+  echo "FAIL  S0 collector gave up on $(( fail1 - fail0 )) spans and log lines, queue $queue (sent $(( sent1 - sent0 )))"; return 1
 }
 
 # Restarts the agent and sets gap_allow to how long it was down plus 10s.

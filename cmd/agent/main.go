@@ -105,15 +105,36 @@ func main() {
 	spanOut := sink.New(spanClient, spanBuf, log.Printf)
 	defer spanOut.Close(time.Second)
 
+	// Logs (M8), the same way: their own topic and disk buffer.
+	logClient, err := sink.NewClient(brokers, logTopic)
+	if err != nil {
+		log.Fatalf("redpanda client (logs): %v", err)
+	}
+	logDir := envOr("TAPROOT_LOG_BUFFER_DIR", "/var/lib/taproot/buffer/logs")
+	logMaxMB, err := strconv.Atoi(envOr("TAPROOT_LOG_BUFFER_MAX_MB", "512"))
+	if err != nil || logMaxMB <= 0 {
+		log.Fatalf("TAPROOT_LOG_BUFFER_MAX_MB: want a positive number of megabytes, got %q", os.Getenv("TAPROOT_LOG_BUFFER_MAX_MB"))
+	}
+	logBuf, err := spool.Open(logDir, spool.Options{MaxBytes: int64(logMaxMB) << 20, Logf: log.Printf})
+	if err != nil {
+		log.Fatalf("log disk buffer: %v", err)
+	}
+	if n := logBuf.Pending(); n > 0 {
+		log.Printf("log disk buffer: %d log lines from before the restart still to send", n)
+	}
+	logOut := sink.New(logClient, logBuf, log.Printf)
+	defer logOut.Close(time.Second)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go out.Run(ctx)
 	go spanOut.Run(ctx)
+	go logOut.Run(ctx)
 
 	otlpAddr := envOr("TAPROOT_OTLP_ADDR", ":4318")
 	otlpServer := &http.Server{
 		Addr:              otlpAddr,
-		Handler:           otlp.Handler(appendSpans(spanOut), log.Printf),
+		Handler:           otlp.Handler(appendSpans(spanOut), appendLogs(logOut), log.Printf),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
@@ -121,6 +142,7 @@ func main() {
 			log.Fatalf("otlp receiver: %v", err)
 		}
 	}()
+	log.Printf("receiving OTLP logs on %s, sending to %s, buffering in %s (cap %d MB)", otlpAddr, logTopic, logDir, logMaxMB)
 	log.Printf("receiving OTLP spans on %s, sending to %s, buffering in %s (cap %d MB)", otlpAddr, spanTopic, spanDir, spanMaxMB)
 	// Stop taking spans before the span buffer closes (deferred above, so it runs after this).
 	defer func() {
@@ -356,6 +378,26 @@ func envOr(name, fallback string) string {
 
 // spanTopic is where the agent sends spans; the processor reads it in task 3.
 const spanTopic = "taproot.spans"
+
+// logTopic is where the agent sends log lines (M8).
+const logTopic = "taproot.logs"
+
+// appendLogs puts log lines on disk, with appendSpans' stop-at-the-first-failure rule. They are
+// keyed by service, so one service's lines stay in order.
+func appendLogs(out *sink.Sink) func([]model.Log) error {
+	return func(logs []model.Log) error {
+		for _, l := range logs {
+			v, err := json.Marshal(l)
+			if err != nil {
+				return fmt.Errorf("encode log %s: %w", l.ID, err)
+			}
+			if err := out.Append([]byte(l.Service), v); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
 
 // appendSpans puts spans on disk, keyed by trace ID so one trace's spans share a partition.
 // It stops at the first failure: the receiver then answers 503, the collector resends the

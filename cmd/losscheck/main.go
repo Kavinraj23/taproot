@@ -1,6 +1,6 @@
 // Command losscheck reports whether every point in Redpanda reached ClickHouse exactly once
 // over a recent window, and whether any every-tick series went silent; and the same "exactly
-// once" for spans that started in the window (M4). Exit 0 means all clear.
+// once" for spans that started in the window (M4) and log lines written in it (M8). Exit 0 means all clear.
 //
 //	go run ./cmd/losscheck -window 10m
 package main
@@ -34,6 +34,8 @@ func main() {
 	table := flag.String("table", "taproot.metrics", "raw metrics table")
 	spanTopic := flag.String("span-topic", "taproot.spans", "topic the agent produces spans to; empty skips the span check")
 	spanTable := flag.String("span-table", "taproot.spans", "spans table")
+	logTopic := flag.String("log-topic", "taproot.logs", "topic the agent produces log lines to; empty skips the log check")
+	logTable := flag.String("log-table", "taproot.logs", "logs table")
 	after := flag.String("after", "", "start no earlier than this RFC 3339 time (e.g. a minute after the agent started, to skip its startup)")
 	flag.Parse()
 	var notBefore time.Time
@@ -101,7 +103,20 @@ func main() {
 		r.SpansSent, r.SpansStored = distinctKeys(sentSpans), len(storedSpans)
 		r.SpansMissing, r.SpanDuplicates, r.SpanMissingSample = losscheck.CompareKeys(sentSpans, storedSpans)
 	}
-	print(r, *gap, checkSpans)
+	checkLogs := *logTopic != ""
+	if checkLogs {
+		sentLogs, err := readLogTopic(ctx, strings.Split(*brokers, ","), *logTopic, from, to)
+		if err != nil {
+			log.Fatalf("redpanda (logs): %v", err)
+		}
+		storedLogs, err := readLogTable(ctx, ch, *logTable, from, to)
+		if err != nil {
+			log.Fatalf("clickhouse (logs): %v", err)
+		}
+		r.LogsSent, r.LogsStored = distinctKeys(sentLogs), len(storedLogs)
+		r.LogsMissing, r.LogDuplicates, r.LogMissingSample = losscheck.CompareKeys(sentLogs, storedLogs)
+	}
+	print(r, *gap, checkSpans, checkLogs)
 	if !r.OK() {
 		os.Exit(1)
 	}
@@ -136,6 +151,40 @@ func readSpanTopic(ctx context.Context, brokers []string, topic string, from, to
 		}
 	})
 	return keys, err
+}
+
+// readLogTopic returns the IDs of the log lines in topic written in [from, to].
+func readLogTopic(ctx context.Context, brokers []string, topic string, from, to time.Time) ([]string, error) {
+	var ids []string
+	err := eachRecord(ctx, brokers, topic, from, func(rec *kgo.Record) {
+		l, err := processor.DecodeLog(rec)
+		if err != nil {
+			return // the processor skips these too
+		}
+		if !l.Time.Before(from) && !l.Time.After(to) {
+			ids = append(ids, l.ID)
+		}
+	})
+	return ids, err
+}
+
+// readLogTable returns each stored log line written in [from, to] with its number of copies.
+func readLogTable(ctx context.Context, ch driver.Conn, table string, from, to time.Time) (map[string]uint64, error) {
+	rows, err := ch.Query(ctx, `SELECT id, count() FROM `+table+` WHERE ts BETWEEN ? AND ? GROUP BY id`, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]uint64{}
+	for rows.Next() {
+		var id string
+		var n uint64
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
 }
 
 // eachRecord calls fn for every record in topic from a minute before from by record time
@@ -276,7 +325,7 @@ func distinct(pts []model.Point) int {
 	return len(seen)
 }
 
-func print(r losscheck.Report, gap time.Duration, spans bool) {
+func print(r losscheck.Report, gap time.Duration, spans, logs bool) {
 	verdict := func(ok bool) string {
 		if ok {
 			return "PASS"
@@ -294,13 +343,20 @@ func print(r losscheck.Report, gap time.Duration, spans bool) {
 	for _, g := range r.Gaps {
 		fmt.Printf("        %s\n", g)
 	}
-	if !spans {
-		return
+	if spans {
+		fmt.Printf("spans   %d in Redpanda, %d in ClickHouse (by start time)\n", r.SpansSent, r.SpansStored)
+		fmt.Printf("%s  S1 spans missing: %d in Redpanda but not ClickHouse\n", verdict(r.SpansMissing == 0), r.SpansMissing)
+		for _, s := range r.SpanMissingSample {
+			fmt.Printf("        e.g. %s\n", s)
+		}
+		fmt.Printf("%s  S2 span duplicates: %d extra copies in ClickHouse\n", verdict(r.SpanDuplicates == 0), r.SpanDuplicates)
 	}
-	fmt.Printf("spans   %d in Redpanda, %d in ClickHouse (by start time)\n", r.SpansSent, r.SpansStored)
-	fmt.Printf("%s  S1 spans missing: %d in Redpanda but not ClickHouse\n", verdict(r.SpansMissing == 0), r.SpansMissing)
-	for _, s := range r.SpanMissingSample {
-		fmt.Printf("        e.g. %s\n", s)
+	if logs {
+		fmt.Printf("logs    %d in Redpanda, %d in ClickHouse\n", r.LogsSent, r.LogsStored)
+		fmt.Printf("%s  G1 log lines missing: %d in Redpanda but not ClickHouse\n", verdict(r.LogsMissing == 0), r.LogsMissing)
+		for _, s := range r.LogMissingSample {
+			fmt.Printf("        e.g. %s\n", s)
+		}
+		fmt.Printf("%s  G2 log duplicates: %d extra copies in ClickHouse\n", verdict(r.LogDuplicates == 0), r.LogDuplicates)
 	}
-	fmt.Printf("%s  S2 span duplicates: %d extra copies in ClickHouse\n", verdict(r.SpanDuplicates == 0), r.SpanDuplicates)
 }
