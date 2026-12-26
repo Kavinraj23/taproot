@@ -278,3 +278,18 @@ The demo's switches are the flagd flags `adHighCpu`, `kafkaQueueProblems` and `e
 
     #9's trend (5.3 spreads, latest 59.8 MB against 48.4 ± 4.2) was the leak on top of that climb. So 208 s isn't the leak's time to detect. And no run yet shows that the climb alone stays quiet.
 - **Not closed:** M6's proof needs these two fixed and a fair rerun (see m6 next steps).
+
+## Task 8: what the first night on the Mac found (2026-12-25)
+
+The drills and the loss proof ran on the MacBook overnight, then the laptop went to sleep and woke on and off until morning. Loss proof: 6 of 6 PASS. Drills: `ad` PASS (incident #1, opened 47 s after the flag), then the run stopped on a false incident, so **kafka and email haven't been rerun on the Mac yet**.
+
+- **False incident: flagd-ui "leaking".** Its memory drifted from 137.0 to 139.2 MB in 12 minutes, which passed the trend check's flat 2 MB minimum.
+  - **Fix:** the climb must also be at least 5% of the normal mean (`TrendMinShare`). The email leak was 12% in 5 minutes.
+- **The processor couldn't catch up after a long outage.** The kernel killed it for passing its 128 MB, 114 times, and it was still looping in the morning.
+  - **Cause:** the dedup lookup loaded the key of every stored row between a batch's oldest and newest timestamps. A catch-up batch mixes points hours apart, so that was hours of keys: 3 to 110 MB of heap in a quarter of a second.
+  - **Fix:** it reads only the seconds the batch has rows in, and keeps only the batch's keys. Batches are also capped (5,000 records, 1 MB a fetch); the cap alone didn't stop the kills.
+  - **Proof:** with the real backlog, 562,457 queued spans drained in about 30 s, no restarts, about 70 MB at most.
+  - The M3 loss proof missed it because its outages last 60 s.
+- **ClickHouse ran out of its 1 GB** and restarted 11 times. Its own diagnostic logs were its biggest tables. **Fix:** they're off (`deploy/clickhouse/low-memory.xml`).
+
+**Limit found, not fixed:** the per-minute summaries can miss rows the raw tables have. If ClickHouse stores a batch and then fails while updating a summary, the retry finds the raw rows stored and skips them. Overnight the request summary was short by 2.7% in the worst hour (6,038 of 221,599) and by at most 0.2% in the others. Raw data was complete. `check-loss.sh` compares raw tables only, so it doesn't see this.

@@ -158,6 +158,19 @@ func TestTrend(t *testing.T) {
 	}
 }
 
+// D5a: a big service drifting by a percent or two isn't leaking. The numbers are flagd-ui's from
+// 2026-12-25, which opened a false incident (decision 0010, task 8).
+func TestTrendIgnoresSmallDriftOfBigService(t *testing.T) {
+	flagdUI := base("flagd-ui", "memory_anon_mb", "", 10, 137.02, 0.28, 137.7)
+	var drift []float64
+	for i := 0; i < 72; i++ {
+		drift = append(drift, 137.05+float64(i)*2.2/72)
+	}
+	if got := Detect([]baseline.Series{ser("flagd-ui", "memory_anon_mb", "", 10, drift...)}, []baseline.Baseline{flagdUI}, Defaults()); len(got) != 0 {
+		t.Errorf("1.6%% drift: got %+v, want nothing", got)
+	}
+}
+
 // D5b: memory sitting flat above its baseline isn't a fever. After a restart, processes settle
 // at a different memory level than the long-running ones the baseline was learned from
 // (decision 0010, task 3: six components, up to 2.4× their normal, all flat). Only a climb is.
