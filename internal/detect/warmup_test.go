@@ -77,3 +77,19 @@ func TestTrimWarmingUp(t *testing.T) {
 		t.Errorf("input changed: %v", series[1].Values)
 	}
 }
+
+// After a restart, memory isn't judged for MemoryWarmUp; other signals and components still are.
+func TestTrimRestarted(t *testing.T) {
+	mem, cpu := ser("email", "memory_anon_mb", "", 60, repeat(40, 30)...), ser("email", "cpu_percent", "", 60, repeat(1, 30)...)
+	other := ser("ad", "memory_anon_mb", "", 60, repeat(200, 30)...)
+	got := TrimRestarted([]baseline.Series{mem, cpu, other}, map[string]time.Time{"email": t0.Add(2 * time.Minute)})
+	if n := len(got[0].Values); n != 8 || !got[0].Times[0].Equal(t0.Add(22*time.Minute)) {
+		t.Errorf("email memory keeps %d buckets, want the 8 from 20 minutes after the restart", n)
+	}
+	if len(got[1].Values) != 30 || len(got[2].Values) != 30 {
+		t.Errorf("CPU keeps %d and ad's memory %d, want all 30", len(got[1].Values), len(got[2].Values))
+	}
+	if len(mem.Values) != 30 {
+		t.Error("the input was changed")
+	}
+}

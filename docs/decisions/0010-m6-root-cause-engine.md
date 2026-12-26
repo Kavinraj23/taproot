@@ -293,3 +293,72 @@ The drills and the loss proof ran on the MacBook overnight, then the laptop went
 - **ClickHouse ran out of its 1 GB** and restarted 11 times. Its own diagnostic logs were its biggest tables. **Fix:** they're off (`deploy/clickhouse/low-memory.xml`).
 
 **Limit found, not fixed:** the per-minute summaries can miss rows the raw tables have. If ClickHouse stores a batch and then fails while updating a summary, the retry finds the raw rows stored and skips them. Overnight the request summary was short by 2.7% in the worst hour (6,038 of 221,599) and by at most 0.2% in the others. Raw data was complete. `check-loss.sh` compares raw tables only, so it doesn't see this.
+
+## Task 9: false alarms and a blind engine, then a clean proof (2026-12-25)
+
+Four runs of the drills on the Mac, after the overnight one. Each found something wrong with the engine or with the proof itself.
+
+**Wrong blame, and what changed:**
+
+- **A restart looked like a leak.** `email`'s memory climbs from about 40 to 55 MB in the 15 minutes after a restart (incident #21, no fault injected).
+  - **Fix:** the agent reports `container_started` when a container appears or its CPU total resets. The engine ignores that container's memory for 20 minutes after it (`detect.TrimRestarted`).
+  - **Cost:** a real leak that begins right after a restart is reported at least 20 minutes later. A restart that happens while the agent itself is down isn't seen.
+- **A leak was dated 450 s before it began** (#22). The process had settled above its baseline, so no reading was "still normal" and the start fell back to the start of the window. **Fix:** in that case the start is the bend, where "flat, then a straight climb" fits best (`detect.bend`).
+- **The engine blamed `flagd` for our own ClickHouse outage** (#23). Minutes whose spans weren't stored yet looked like minutes without traffic. **Fix:** a gate (`cmd/engine/complete.go`). Nothing is judged while the processor is over 1,000 records behind, a consumer group isn't stable, or the newest point is over 20 s old, nor for a minute after.
+- **`flagd` really was sick** (#17, #18): pinned at the demo's 75 MB limit, which it had hit 3.7 million times. **Fix:** 160 MB in `deploy/otel-demo/compose.taproot.yaml`. This changes the watched system, not the engine.
+- **A dip and a rebound looked like a leak** (#25, the only false alarm of the third run). The frontend's memory went 85 → 84 → 88.5 MB and stayed there: 5% up from the bottom of the dip, 3% above normal. **Fix:** a climb must also end well above the normal mean (`TrendMinShare`, the same share as its growth).
+- **A heap that grew a step looked like a leak** (#32, the fourth run). `email` went from 54 to 57 MB, 7% above normal, and stayed flat for 25 minutes. **Fix:** `TrendMinShare` went from 5% to 10%, for both the growth and the end.
+
+- **A sleeping Mac looked like every service losing its traffic** (#29, #30, #31, after the third run). While the Mac slept there were no spans, and an empty minute counts as 0 requests. **Fix:** a past minute counts only if the agent measured at least 45 of its 60 seconds (normally 55 to 60). `flagd` was named as the cause of five others: the walk was right about the graph and wrong about the world.
+
+**The gate made the engine blind.** The run loop counted every failed check as new trouble, including the gate's own "waiting a minute". With a check every 30 s the wait never ended, and the engine judged nothing for almost two hours.
+
+- The gate's unit test called the gate by itself, so it passed. `TestGateReopensInTheLoop` goes round the loop, and fails with the bug put back.
+- A blind engine looks just like a healthy shop: no incidents. So the loop now warns every 5 minutes while it can't judge, and `email-control` fails if the engine was blind for more than 10% of it. Before, it would have passed.
+
+**Results of the third run** (baseline #3, engine blind for 0 s outside the loss proof):
+
+| Drill | Flag on (UTC) | Incident | Dated | Opened | Result |
+|---|---|---|---|---|---|
+| calm, 30 min | – | #25 frontend | – | – | **one false alarm**, fixed afterwards |
+| ad | 21:51:27 | #26 ad, medium | −7 s | +17 s | PASS |
+| kafka | 21:57:16 | #27 kafka, medium | +4 s | +28 s | PASS |
+| email restarted, no leak, 20 min | – | none | – | – | PASS |
+| email leak 100x | 22:30:30 | #28 email, medium | +10 s | +333 s | PASS |
+
+- The −7 s is rounding: a level finding starts at the beginning of its 10-second bucket, here 21:51:20.
+- Loss proof: 6 of 6 PASS. The engine was blind for 510 of its 688 s, on purpose, and opened no incident.
+
+**After the last two fixes,** the stored data was replayed, one check every 30 s:
+
+- 19:35 to 22:58 with the rules before and after the dip fix (407 checks): the only difference is that the three false frontend findings are gone.
+- 19:35 to 23:34 with both fixes (479 checks, sleep included): every finding is one of the injected faults, flagged at the same checks as before.
+
+**The fourth run** (UTC, 23:41 to 00:37), live with both of those fixes, was the calm window and the three faults:
+
+| Drill | Flag on | Incident | Dated | Opened | Result |
+|---|---|---|---|---|---|
+| calm, 30 min | – | #32 email | – | – | **one false alarm** |
+| ad | 00:11:08 | #33 ad, medium | −8 s | +29 s | PASS |
+| kafka | 00:17:12 | #34 kafka, medium, explains fraud-detection | +18 s | +55 s | PASS |
+| email leak 100x | 00:23:55 | #35 email, medium | −5 s | +480 s | PASS |
+
+The alert checks A1 to A7 passed again (decision 0013).
+
+**The 10% rule was checked by replay, not by another live run.** 865 checks, one every 30 s from 17:20 to 00:32, seven hours with every restart and three injected leaks:
+
+| Rule | Memory findings that weren't the injected leak | Leaks first caught at |
+|---|---|---|
+| 5% | 3 (`fraud-detection` 17:49, `email` 18:32, `email` 23:54) | 18:50:05, 22:35:45, 00:31:35 |
+| 10% | 0 | the same three times |
+
+So the higher bar cost no time on these leaks. How straight the climb is decides when they're caught, not its size.
+
+**Limits:**
+
+- Both live calm windows had one false alarm each. The replay shows none are left in this day's data, not that there won't be new ones.
+- A leak that stays under 10% of normal within 15 minutes isn't seen: about 5 MB in `email`, 50 MB in `kafka`.
+- `email-control` watches for 20 minutes, exactly as long as memory is ignored after a restart, so it can't catch an alarm that comes later. #32 did.
+- Each fault was injected only two or three times, and we chose the faults. The thresholds were tuned on false alarms from this same machine, so expect new ones on another system.
+- Every incident here has medium confidence: each cause was the only sick component.
+- While Taproot's own pipeline is down, the engine is silent. Nothing emails anyone about that; it's only in the engine's log.

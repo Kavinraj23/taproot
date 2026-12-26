@@ -30,6 +30,8 @@ func fakeDeps(applied *[]incident.Changes) tickDeps {
 		lag.Values, lag.Times = append(lag.Values, v), append(lag.Times, t)
 	}
 	return tickDeps{
+		complete: func(context.Context, time.Time) error { return nil },
+		starts:   func(context.Context, time.Time, time.Time) (map[string]time.Time, error) { return nil, nil },
 		baseline: func(context.Context) (baseline.Set, []baseline.Baseline, error) {
 			return baseline.Set{ID: 4}, []baseline.Baseline{{Component: "kafka", Signal: "consumer_lag", Detail: "fraud-detection",
 				BucketSeconds: 10, Stats: baseline.Stats{N: 100, Mean: 0.2, StdDev: 1.1, P50: 0, P95: 1, P99: 2, Max: 3}}}, nil
@@ -73,7 +75,8 @@ func TestTickOpens(t *testing.T) {
 	}
 }
 
-// The incident keeps the matching logs, asked for by the services, trace and start it has. An
+// The incident keeps the matching logs, asked for by the services, trace and start it has. Kafka
+// is the only sick component here, so its neighbour in the graph is asked as well. An
 // update that finds none (raw logs are gone after 48 hours) keeps the ones it had.
 func TestTickLogs(t *testing.T) {
 	var applied []incident.Changes
@@ -83,7 +86,7 @@ func TestTickLogs(t *testing.T) {
 		t.Fatalf("%+v, %v", ch, err)
 	}
 	in := ch.Open[0]
-	if len(in.Logs) != 1 || in.Logs[0].Service != "kafka" || in.Logs[0].TraceID != in.ExampleTrace || !in.Logs[0].First.Equal(in.StartedAt) {
+	if len(in.Logs) != 1 || in.Logs[0].Service != "kafka,fraud-detection" || in.Logs[0].TraceID != in.ExampleTrace || !in.Logs[0].First.Equal(in.StartedAt) {
 		t.Errorf("logs %+v", in.Logs)
 	}
 	d.open = func(context.Context) ([]incident.Incident, error) { return []incident.Incident{in}, nil }
@@ -167,7 +170,7 @@ func adStartup(run bool) (to time.Time, series []baseline.Series, normal []basel
 // real run wasn't seen until the burst left the window (incident #5 opened 6.5 minutes late).
 func TestJudgeStartupBurstThenRealRun(t *testing.T) {
 	to, series, normal, runStart := adStartup(true)
-	_, sick := judge(series, normal, to, 15*time.Minute)
+	_, sick := judge(series, nil, normal, to, 15*time.Minute)
 	if len(sick) != 1 || sick[0].Component != "ad" || len(sick[0].Findings) != 1 {
 		t.Fatalf("sick = %+v; want ad with one finding", sick)
 	}
@@ -179,7 +182,7 @@ func TestJudgeStartupBurstThenRealRun(t *testing.T) {
 // W3: the burst alone is still nothing.
 func TestJudgeStartupBurstAlone(t *testing.T) {
 	to, series, normal, _ := adStartup(false)
-	if _, sick := judge(series, normal, to, 15*time.Minute); len(sick) != 0 {
+	if _, sick := judge(series, nil, normal, to, 15*time.Minute); len(sick) != 0 {
 		t.Errorf("sick = %+v; want nothing (a start-up burst is warm-up)", sick)
 	}
 }
@@ -200,7 +203,7 @@ func TestJudgeDatesTheCurrentEpisode(t *testing.T) {
 	}
 	normal := []baseline.Baseline{{Component: "ad", Signal: "cpu_percent", BucketSeconds: 10,
 		Stats: baseline.Stats{N: 400, Mean: 19.2, StdDev: 18.1, P50: 15, P95: 60, P99: 98, Min: 1.2, Max: 250}}}
-	_, sick := judge([]baseline.Series{s}, normal, to, 15*time.Minute)
+	_, sick := judge([]baseline.Series{s}, nil, normal, to, 15*time.Minute)
 	if len(sick) != 1 || !sick[0].Since.Equal(second) {
 		t.Fatalf("sick = %+v; want ad since %v (the current episode)", sick, second)
 	}
@@ -210,5 +213,21 @@ func TestJudgeDatesTheCurrentEpisode(t *testing.T) {
 func TestEpisodeGapMatchesResolveAfter(t *testing.T) {
 	if g, r := detect.Defaults().EpisodeGap, incident.Defaults().ResolveAfter; g != r {
 		t.Errorf("detect EpisodeGap %v, incident ResolveAfter %v; want equal", g, r)
+	}
+}
+
+func TestAlertConfig(t *testing.T) {
+	env := map[string]string{}
+	get := func(k string) string { return env[k] }
+	if _, on, err := alertConfig(get); on || err != nil {
+		t.Errorf("nothing set: on %v, %v; want off", on, err)
+	}
+	env["TAPROOT_SMTP_ADDR"] = "mailpit:1025"
+	if _, _, err := alertConfig(get); err == nil {
+		t.Error("no recipient: want an error at start-up")
+	}
+	env["TAPROOT_ALERT_TO"] = "a@example.test, b@example.test"
+	if e, on, err := alertConfig(get); !on || err != nil || len(e.To) != 2 {
+		t.Errorf("got %+v, %v, %v", e, on, err)
 	}
 }

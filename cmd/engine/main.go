@@ -260,7 +260,11 @@ func runDetect(ctx context.Context, out io.Writer, last time.Duration, to time.T
 	if err != nil {
 		return err
 	}
-	series, sick := judge(all, normal, to, last) // components that just started aren't judged yet
+	starts, err := ch.ContainerStarts(ctx, to.Add(-last-detect.MemoryWarmUp), to)
+	if err != nil {
+		return err
+	}
+	series, sick := judge(all, starts, normal, to, last) // components that just started aren't judged yet
 
 	components := map[string]bool{}
 	for _, s := range series {

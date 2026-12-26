@@ -110,3 +110,26 @@ func TestLogEvidence(t *testing.T) {
 		t.Errorf("nothing asked for: %v, %v", got, err)
 	}
 }
+
+// D3: a service can show trouble without a warning. A new kind of info line written many times
+// is evidence; one it always writes, or a new one written a few times, isn't.
+func TestLogEvidenceNewInfoFlood(t *testing.T) {
+	s, ctx := openLogStore(t)
+	t0 := spanBase
+	logs := []model.Log{line("accounting", "order details", 9, t0.Add(-5*time.Minute), "")}
+	for i := 0; i < 12; i++ {
+		at := t0.Add(time.Duration(i) * time.Second)
+		logs = append(logs, line("accounting", "order details", 9, at, ""), line("accounting", "duplicate order, skipping", 9, at, ""))
+	}
+	logs = append(logs, line("accounting", "rebalanced", 9, t0.Add(time.Second), ""))
+	if err := s.InsertLogs(ctx, logs); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.LogEvidence(ctx, []string{"accounting"}, "", t0, t0.Add(time.Minute), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Body != "duplicate order, skipping" || got[0].Count != 12 {
+		t.Errorf("got %+v, want only the 12 new duplicate-order lines", got)
+	}
+}

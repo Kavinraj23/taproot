@@ -105,7 +105,7 @@ for s in "${scenarios[@]}"; do
     line=$(echo "$verdict" | python -c "
 import sys, json
 v = json.load(sys.stdin)
-print('no incident blamed $cause in %d minutes after a restart' % ($deadline // 60) if v['ok'] else 'false alarm')
+print('no incident blamed $cause in %d minutes after a restart' % ($deadline // 60) if v['ok'] else 'not a clean quiet spell')
 for p in v['problems']: print('PROBLEM ' + p)
 for n in v['notes']: print('NOTE ' + n)")
     head=$(echo "$line" | head -1)

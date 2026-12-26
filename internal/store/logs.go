@@ -123,9 +123,15 @@ func (s *Store) InsertNewLogs(ctx context.Context, logs []model.Log) (int, error
 // brought from one that's always there.
 const logsBefore = 10 * time.Minute
 
+// newKindMin is how often a line below warn must be written during an incident to count as
+// evidence, if it wasn't written at all before it. In the Kafka drill no service warned about
+// anything; the sign was accounting's info line "Duplicate order received, skipping", 300 times.
+const newKindMin = 10
+
 // LogEvidence returns the log lines that best match an incident (M8: "an incident finding
 // shows the matching logs as evidence"): from services, written in [from, to), and either warn
-// or worse, or written by trace, the incident's example request, at any severity.
+// or worse, written by trace, the incident's example request, at any severity, or a new kind written at least
+// newKindMin times.
 //
 // Lines that differ only in numbers and IDs are one kind, shown once with a count. Best first:
 // kinds unseen in the 10 minutes before, then warn or worse ahead of the example request's
@@ -141,13 +147,13 @@ FROM (
   SELECT service, severity, severity_number, body, trace_id, ts, ts >= ? AS during, trace_id = ? AND trace_id != '' AS on_trace,
     replaceRegexpAll(substring(body, 1, 300), '[0-9a-fA-F]{8,}(-[0-9a-fA-F]{4,})*|[0-9]+', '#') AS shape
   FROM `+s.logTable()+`
-  WHERE ts >= ? AND ts < ? AND ((service IN ? AND severity_number >= ?) OR (trace_id = ? AND trace_id != ''))
+  WHERE ts >= ? AND ts < ? AND (service IN ? OR (trace_id = ? AND trace_id != ''))
 )
 GROUP BY service, severity, shape
-HAVING n > 0
+HAVING n > 0 AND (max(severity_number) >= ? OR traced OR (before = 0 AND n >= ?))
 ORDER BY before = 0 DESC, max(severity_number) >= ? DESC, max(severity_number) DESC, n DESC, service, shape
 LIMIT ?`, start, trace, start.Add(-logsBefore), to.UTC().Truncate(time.Second).Add(time.Second),
-		append([]string{""}, services...), model.SeverityWarn, trace, model.SeverityWarn, limit)
+		append([]string{""}, services...), trace, model.SeverityWarn, newKindMin, model.SeverityWarn, limit)
 	if err != nil {
 		return nil, fmt.Errorf("log evidence: %w", err)
 	}

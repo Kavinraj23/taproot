@@ -63,7 +63,7 @@ type Params struct {
 	TrendMinR2    float64         // how straight the climb must be
 	TrendMinGrow  float64         // smallest growth over the window, in the signal's unit
 	TrendMinSDs   float64         // smallest growth over the window, in baseline spreads
-	TrendMinShare float64         // smallest growth over the window, as a share of the normal mean
+	TrendMinShare float64         // smallest growth over the window, and smallest end above normal, as a share of the normal mean
 	TrendMinPoint int             // fewest buckets to fit a line through
 }
 
@@ -89,19 +89,23 @@ func Defaults() Params {
 		MinRequests: 3,
 		// As long as it takes to close an incident (incident.Defaults().ResolveAfter, checked by
 		// a test in cmd/engine): a shorter dip is the same fever, a longer one a new episode.
-		EpisodeGap:    5 * time.Minute,
-		TrendSignals:  map[string]bool{"memory_anon_mb": true},
-		TrendMinR2:    0.8,
-		TrendMinGrow:  2,
-		TrendMinSDs:   5,
-		// 2 MB is a leak in a 50 MB service and nothing in a 137 MB one: flagd-ui drifting up
-		// 1.5% opened an incident (decision 0010, task 8). The email leak grew 12% in 5 minutes.
-		TrendMinShare: 0.05,
+		EpisodeGap:   5 * time.Minute,
+		TrendSignals: map[string]bool{"memory_anon_mb": true},
+		TrendMinR2:   0.8,
+		TrendMinGrow: 2,
+		TrendMinSDs:  5,
+		// A climb must grow this share of normal and end this far above it. Healthy processes grow
+		// too: flagd-ui drifted up 1.5%, the frontend dipped and came back to 3% above, email's
+		// heap grew a step to 7% above and stayed. Injected leaks went past 19% within 8 minutes,
+		// and were caught as early at 10% as at 5% (decision 0010, tasks 8 and 9).
+		TrendMinShare: 0.10,
 		TrendMinPoint: 30,
 	}
 }
 
-func key(component, signal, detail string) string { return component + "\x00" + signal + "\x00" + detail }
+func key(component, signal, detail string) string {
+	return component + "\x00" + signal + "\x00" + detail
+}
 
 // Detect returns the sick components in series, compared with bs, ordered by Since and then
 // name. A series without a baseline (a component that appeared after it was learned) is
@@ -233,7 +237,9 @@ func level(s baseline.Series, b baseline.Baseline, p Params, judge func(int) boo
 }
 
 // trend flags a steady, sizeable climb that ends above the normal range. Since is the bucket
-// after the last one still at or below the frozen p99: where the climb left normal.
+// after the last one still at or below the frozen p99: where the climb left normal. A process
+// that settled above the baseline after a restart has no such bucket; then it's the bend, where
+// a flat stretch turns into the climb.
 func trend(s baseline.Series, b baseline.Baseline, p Params) (Finding, bool) {
 	n := len(s.Values)
 	if n < p.TrendMinPoint {
@@ -242,15 +248,19 @@ func trend(s baseline.Series, b baseline.Baseline, p Params) (Finding, bool) {
 	slope, r2 := fitLine(s.Times, s.Values)
 	growth := slope * s.Times[n-1].Sub(s.Times[0]).Seconds()
 	last := s.Values[n-1]
-	if r2 < p.TrendMinR2 || growth < p.TrendMinGrow || growth < p.TrendMinSDs*b.StdDev || growth < p.TrendMinShare*b.Mean || last <= b.P99 {
+	if r2 < p.TrendMinR2 || growth < p.TrendMinGrow || growth < p.TrendMinSDs*b.StdDev || growth < p.TrendMinShare*b.Mean ||
+		last <= b.P99 || last < b.Mean*(1+p.TrendMinShare) {
 		return Finding{}, false
 	}
-	since := 0
+	since := -1
 	for i := n - 1; i >= 0; i-- {
 		if s.Values[i] <= b.P99 {
 			since = i + 1
 			break
 		}
+	}
+	if since < 0 {
+		since = bend(s.Values)
 	}
 	score := math.Inf(1)
 	if b.StdDev > 0 {
@@ -259,6 +269,28 @@ func trend(s baseline.Series, b baseline.Baseline, p Params) (Finding, bool) {
 	return Finding{Component: s.Component, Signal: s.Signal, Detail: s.Detail, Kind: KindTrend,
 		Since: s.Times[since], Until: s.Times[n-1].Add(time.Duration(s.BucketSeconds) * time.Second),
 		Peak: last, Mean: b.Mean, StdDev: b.StdDev, Score: score}, true
+}
+
+// bend returns the index where values turn from flat to climbing: the k for which "level until k,
+// then a straight line" fits best (least squares). 0 when they climb all the way.
+func bend(vs []float64) int {
+	n := float64(len(vs))
+	best, bestErr := 0, math.Inf(1)
+	for k := 0; k < len(vs)-1; k++ {
+		var sx, sy, sxx, sxy, syy float64
+		for i, y := range vs {
+			x := math.Max(0, float64(i-k))
+			sx, sy, sxx, sxy, syy = sx+x, sy+y, sxx+x*x, sxy+x*y, syy+y*y
+		}
+		dxx, dxy, dyy := sxx-sx*sx/n, sxy-sx*sy/n, syy-sy*sy/n
+		if dxx <= 0 {
+			continue
+		}
+		if e := dyy - dxy*dxy/dxx; e < bestErr-1e-9 {
+			best, bestErr = k, e
+		}
+	}
+	return best
 }
 
 // fitLine is ordinary least squares of values against seconds since the first time: the

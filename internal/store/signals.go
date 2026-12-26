@@ -23,7 +23,8 @@ const (
 // that had data, sorted by component, signal and detail. Components are graph node names.
 //
 //   - containers: cpu_percent, memory_anon_mb (from the agent's cgroup metrics), 10 s
-//   - services with server or consumer spans: requests_per_sec (an empty minute is 0),
+//   - services with server or consumer spans: requests_per_sec (an empty minute is 0, if the
+//     agent was measuring at all),
 //     error_pct and latency_p95_ms (an empty minute has none), 1 min
 //   - kafka: consumer_lag per group (summed over its topics), messages_in_per_sec per topic, 10 s
 func (s *Store) SignalSeries(ctx context.Context, from, to time.Time) ([]baseline.Series, error) {
@@ -204,6 +205,10 @@ GROUP BY service, b ORDER BY service, b`, from.UTC().Truncate(SpanBucket), to.UT
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("span signals: %w", err)
 	}
+	seen, err := s.watchedSeconds(ctx, from, to)
+	if err != nil {
+		return nil, err
+	}
 	var out []baseline.Series
 	size := int(SpanBucket / time.Second)
 	for _, svc := range services {
@@ -212,6 +217,9 @@ GROUP BY service, b ORDER BY service, b`, from.UTC().Truncate(SpanBucket), to.UT
 		}
 		reqs, errs, lat := mk("requests_per_sec"), mk("error_pct"), mk("latency_p95_ms")
 		for _, b := range bs {
+			if seen[b] < minWatched && !b.Add(SpanBucket).After(to) {
+				continue // nobody was measuring: no spans doesn't mean no traffic
+			}
 			m, ok := per[svc][b]
 			reqs.Values = append(reqs.Values, float64(m.n)/float64(size)) // 0 for an empty minute
 			reqs.Times = append(reqs.Times, b)
@@ -226,4 +234,59 @@ GROUP BY service, b ORDER BY service, b`, from.UTC().Truncate(SpanBucket), to.UT
 		out = append(out, reqs, errs, lat)
 	}
 	return out, nil
+}
+
+// minWatched is how many seconds of a past minute the agent must have measured for the minute's
+// traffic to count. Running normally it's 55 to 60. While the machine sleeps nothing is measured,
+// and every service once looked as if its traffic had stopped (decision 0010, task 9).
+const minWatched = 45
+
+// watchedSeconds returns, per minute, how many of its seconds have container metrics.
+func (s *Store) watchedSeconds(ctx context.Context, from, to time.Time) (map[time.Time]int, error) {
+	rows, err := s.conn.Query(ctx, "SELECT toStartOfMinute(ts) AS b, uniqExact(toUnixTimestamp(ts)) FROM "+s.table()+
+		" WHERE metric = 'container_cpu_percent' AND ts >= ? AND ts < ? GROUP BY b", from.UTC().Truncate(SpanBucket), to.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("watched minutes: %w", err)
+	}
+	defer rows.Close()
+	out := map[time.Time]int{}
+	for rows.Next() {
+		var b time.Time
+		var n uint64
+		if err := rows.Scan(&b, &n); err != nil {
+			return nil, fmt.Errorf("watched minutes: %w", err)
+		}
+		out[b.UTC()] = int(n)
+	}
+	return out, rows.Err()
+}
+
+// ContainerStarts returns when each container last (re)started in [from, to), for those that did.
+func (s *Store) ContainerStarts(ctx context.Context, from, to time.Time) (map[string]time.Time, error) {
+	rows, err := s.conn.Query(ctx, "SELECT labels['container'] AS c, max(ts) FROM "+s.table()+
+		" WHERE metric = 'container_started' AND ts >= ? AND ts < ? GROUP BY c", from.UTC().Truncate(time.Second), to.UTC())
+	if err != nil {
+		return nil, fmt.Errorf("container starts: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var c string
+		var t time.Time
+		if err := rows.Scan(&c, &t); err != nil {
+			return nil, fmt.Errorf("container starts: %w", err)
+		}
+		out[c] = t.UTC()
+	}
+	return out, rows.Err()
+}
+
+// NewestPoint returns the time of the newest stored metric point (the zero time if there's none
+// in the last 48 hours).
+func (s *Store) NewestPoint(ctx context.Context) (time.Time, error) {
+	var t time.Time
+	if err := s.conn.QueryRow(ctx, "SELECT max(ts) FROM "+s.table()+" WHERE metric = 'container_cpu_percent'").Scan(&t); err != nil {
+		return time.Time{}, fmt.Errorf("newest point: %w", err)
+	}
+	return t.UTC(), nil
 }

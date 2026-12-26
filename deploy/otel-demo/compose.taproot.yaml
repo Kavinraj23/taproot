@@ -20,6 +20,15 @@ services:
         limits:
           memory: 64M
 
+  # flagd ships with 75M. It ran at that limit all the time (3.7 million hits in 2 hours), dropping
+  # its own program pages and reading them back, in CPU bursts of 30-80% that opened incidents
+  # with no fault injected (docs/decisions/0010, task 9).
+  flagd:
+    deploy:
+      resources:
+        limits:
+          memory: 160M
+
   # Taproot's own hand-instrumented Kafka workers (M4 task 6, worker/README.md): order-auditor
   # reads checkout's orders and sends summaries to orders.audited; order-ledger reads those.
   # Spans go to the demo's collector like every demo service's. The build path is set by

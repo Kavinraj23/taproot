@@ -171,6 +171,49 @@ func TestTrendIgnoresSmallDriftOfBigService(t *testing.T) {
 	}
 }
 
+// D5c: a process that settled above its baseline and then leaks is dated from where the leak
+// starts, not from the start of the window (incident #22: 450 s before the leak was switched on).
+func TestTrendAboveBaselineDatedFromTheBend(t *testing.T) {
+	var vs []float64
+	for i := 0; i < 90; i++ { // 15 minutes: flat at 54 MB for 5, then +1.5 MB a minute
+		vs = append(vs, 54+0.2*math.Sin(float64(i))+math.Max(0, float64(i-30))*0.25)
+	}
+	f := one(t, Detect([]baseline.Series{ser("email", "memory_anon_mb", "", 10, vs...)}, []baseline.Baseline{emailMem}, Defaults()),
+		"email", "memory_anon_mb", KindTrend)
+	if d := f.Since.Sub(t0.Add(300 * time.Second)); d < -30*time.Second || d > 30*time.Second {
+		t.Errorf("trend since %v, want within 30s of %v", f.Since, t0.Add(300*time.Second))
+	}
+}
+
+// D5d: memory that dips and comes back isn't leaking, though it grew from the bottom of the dip.
+// The numbers are the frontend's from 2026-12-25 (incident #25, a false alarm): 85.3 MB, down to
+// 84.3, then a step up to 88.5, 3% above normal, and flat.
+func TestTrendIgnoresReboundFromADip(t *testing.T) {
+	frontend := base("frontend", "memory_anon_mb", "", 10, 85.81, 0.24, 86.5)
+	perMinute := []float64{84.88, 84.6, 84.25, 84.25, 84.89, 85.24, 85.64, 87.24, 88.47, 88.47, 88.55, 88.57, 88.76, 88.57, 88.57}
+	var vs []float64
+	for _, v := range perMinute {
+		vs = append(vs, repeat(v, 6)...)
+	}
+	if got := Detect([]baseline.Series{ser("frontend", "memory_anon_mb", "", 10, vs...)}, []baseline.Baseline{frontend}, Defaults()); len(got) != 0 {
+		t.Errorf("rebound: got %+v, want nothing", got)
+	}
+}
+
+// D5e: a heap that grows a step and stays there isn't leaking. The numbers are email's from
+// 2026-12-25, minute by minute (incident #32, a false alarm): 7% above normal, then flat for 25
+// minutes. The injected leaks were 19% to 35% above normal when they were switched off.
+func TestTrendIgnoresHeapStep(t *testing.T) {
+	email := base("email", "memory_anon_mb", "", 10, 53.04, 0.19, 53.9)
+	var vs []float64
+	for _, v := range []float64{54.11, 54.08, 54.06, 53.97, 54.01, 54.18, 54.07, 54.35, 55.12, 56.25, 56.9, 56.93, 56.76, 56.84, 56.75} {
+		vs = append(vs, repeat(v, 6)...)
+	}
+	if got := Detect([]baseline.Series{ser("email", "memory_anon_mb", "", 10, vs...)}, []baseline.Baseline{email}, Defaults()); len(got) != 0 {
+		t.Errorf("heap step: got %+v, want nothing", got)
+	}
+}
+
 // D5b: memory sitting flat above its baseline isn't a fever. After a restart, processes settle
 // at a different memory level than the long-running ones the baseline was learned from
 // (decision 0010, task 3: six components, up to 2.4× their normal, all flat). Only a climb is.
@@ -294,7 +337,7 @@ func TestThirdEpisodeAfterGap(t *testing.T) {
 	s := episodes([2]float64{400, 3}, [2]float64{20, 3}, [2]float64{400, 3}, [2]float64{90, 36}, [2]float64{350, 3})
 	// 90 is above p99 (80) but under the bar (25.8 + 4 × 17.6 = 96.2): outside normal, not abnormal.
 	f := one(t, Detect([]baseline.Series{s}, []baseline.Baseline{adCPU}, Defaults()), "ad", "cpu_percent", KindLevel)
-	cStart := t0.Add(450 * time.Second)
+	cStart := t0.Add(300 * time.Second)
 	if f.Since.Before(t0.Add(90*time.Second)) || f.Since.After(cStart) || f.Peak != 350 {
 		t.Errorf("finding = since %v peak %v; want C (peak 350), since after B's end (+90s) and at or before +450s", f.Since, f.Peak)
 	}

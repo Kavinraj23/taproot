@@ -25,6 +25,7 @@ const (
 	CPUMetric    = "container_cpu_percent"       // 100 = one full core
 	MemoryMetric = "container_memory_bytes"      // memory.current: everything charged, page cache included
 	AnonMetric   = "container_memory_anon_bytes" // memory.stat anon: the program's own memory
+	StartMetric  = "container_started"           // 1, sent once when a container starts or restarts
 )
 
 // Stats is one reading of a container's totals.
@@ -135,7 +136,7 @@ func isID(s string) bool {
 // The zero value is ready to use; not safe for concurrent use.
 type Sampler struct {
 	cpu  rate.Tracker
-	seen map[string]bool // containers read last tick
+	seen map[string]uint64 // containers read last tick, with their CPU total; nil before the first tick
 }
 
 // Points reads every container in fsys and returns its points at time at, ordered by
@@ -146,7 +147,7 @@ type Sampler struct {
 // containers). IDs not in names are skipped and counted in unknown, so the caller can refresh
 // its names from Docker. A container that can't be read is skipped for this tick.
 func (s *Sampler) Points(fsys fs.FS, names map[string]string, host string, at time.Time) (pts []model.Point, unknown int) {
-	now := map[string]bool{}
+	now := map[string]uint64{}
 	for _, id := range ListIDs(fsys) {
 		name, known := names[id]
 		if !known {
@@ -160,7 +161,7 @@ func (s *Sampler) Points(fsys fs.FS, names map[string]string, host string, at ti
 		if err != nil {
 			continue
 		}
-		now[id] = true
+		now[id] = st.CPUUsageUsec
 		labels := func() map[string]string { return map[string]string{"host": host, "container": name} }
 		// Microseconds of CPU per second of wall time, as a percent of one core.
 		if perSec, ok := s.cpu.Next(id, float64(st.CPUUsageUsec), at); ok {
@@ -170,9 +171,14 @@ func (s *Sampler) Points(fsys fs.FS, names map[string]string, host string, at ti
 			model.Point{Metric: MemoryMetric, Labels: labels(), Timestamp: at, Value: float64(st.MemoryBytes)},
 			model.Point{Metric: AnonMetric, Labels: labels(), Timestamp: at, Value: float64(st.AnonBytes)},
 		)
+		// A restart keeps the container's ID but starts its CPU total from 0 again. What already
+		// runs at the first tick isn't a start, so one during the agent's own restart is missed.
+		if before, ok := s.seen[id]; s.seen != nil && (!ok || st.CPUUsageUsec < before) {
+			pts = append(pts, model.Point{Metric: StartMetric, Labels: labels(), Timestamp: at, Value: 1})
+		}
 	}
 	for id := range s.seen {
-		if !now[id] {
+		if _, ok := now[id]; !ok {
 			s.cpu.Forget(id)
 		}
 	}
