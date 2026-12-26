@@ -200,6 +200,20 @@ func TestTrendIgnoresReboundFromADip(t *testing.T) {
 	}
 }
 
+// D5e: a heap that grows a step and stays there isn't leaking. The numbers are email's from
+// 2026-12-25, minute by minute (incident #32, a false alarm): 7% above normal, then flat for 25
+// minutes. The injected leaks were 19% to 35% above normal when they were switched off.
+func TestTrendIgnoresHeapStep(t *testing.T) {
+	email := base("email", "memory_anon_mb", "", 10, 53.04, 0.19, 53.9)
+	var vs []float64
+	for _, v := range []float64{54.11, 54.08, 54.06, 53.97, 54.01, 54.18, 54.07, 54.35, 55.12, 56.25, 56.9, 56.93, 56.76, 56.84, 56.75} {
+		vs = append(vs, repeat(v, 6)...)
+	}
+	if got := Detect([]baseline.Series{ser("email", "memory_anon_mb", "", 10, vs...)}, []baseline.Baseline{email}, Defaults()); len(got) != 0 {
+		t.Errorf("heap step: got %+v, want nothing", got)
+	}
+}
+
 // D5b: memory sitting flat above its baseline isn't a fever. After a restart, processes settle
 // at a different memory level than the long-running ones the baseline was learned from
 // (decision 0010, task 3: six components, up to 2.4× their normal, all flat). Only a climb is.

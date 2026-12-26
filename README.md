@@ -2,7 +2,7 @@
 
 A mini observability system: discovers running services with no configuration, collects metrics and traces without losing data, and identifies the root cause of failures with evidence. See `docs/design.md`.
 
-Status: **M6 (root-cause engine) built; next M8 (logs), then M9 (alerting).** Break the demo shop with one of its own failure switches and Taproot opens an incident naming the component at fault, with the evidence: what turned abnormal, when, against what normal, and the path from the cause to the symptoms.
+Status: **working proof of concept: M1–M6, M8 and M9 are done.** Break the demo shop with one of its own failure switches and Taproot opens an incident naming the component at fault, with the evidence: what turned abnormal, when, against what normal, the path from the cause to the symptoms, and the matching log lines. A minute later it sends an email with a link.
 
 | Milestone | What works |
 | --- | --- |
@@ -12,8 +12,8 @@ Status: **M6 (root-cause engine) built; next M8 (logs), then M9 (alerting).** Br
 | M4 | Traces from the demo, plus hand-instrumented Python workers that carry a trace across Kafka |
 | M5 | A dependency graph learned from spans and connections, with nothing entered by hand |
 | M6 | Root cause named from frozen baselines, the graph and timing |
-| M8 | Logs linked to traces, as evidence in an incident (next) |
-| M9 | A notification when a root cause is found |
+| M8 | Logs linked to traces, as evidence in an incident |
+| M9 | An email when a root cause is found, and another when it's over |
 | M7 (bonus) | Several machines, one agent each, on cloud VMs (`docs/decisions/0011`) |
 
 ## Run
@@ -34,6 +34,7 @@ bash scripts/up.sh     # Taproot stack + the OTel demo (clones it to ../otel-dem
 bash scripts/down.sh   # stop everything; data volumes are kept
 make check             # or run scripts/check-{pipeline,grafana,demo,sensors,loss}.sh directly
 make loss-proof        # M3 proof, ~17 min: kill each pipeline part, check nothing lost or doubled
+make alert-proof       # M9 proof, ~20 min: a Kafka fault with the mail server down, check one email arrives
 make engine-proof      # M6 proof, ~75 min: break the shop three ways, check the engine names each cause
 bash scripts/check-sensors.sh --restart kafka   # also restart a demo container and time re-discovery
 ```

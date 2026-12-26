@@ -94,11 +94,11 @@ func Defaults() Params {
 		TrendMinR2:   0.8,
 		TrendMinGrow: 2,
 		TrendMinSDs:  5,
-		// 2 MB is a leak in a 50 MB service and nothing in a 137 MB one: flagd-ui drifting up
-		// 1.5% opened an incident (decision 0010, task 8). The email leak grew 12% in 5 minutes.
-		// The climb must also end that far above normal: the frontend's memory dipped and came back
-		// (incident #25, task 9).
-		TrendMinShare: 0.05,
+		// A climb must grow this share of normal and end this far above it. Healthy processes grow
+		// too: flagd-ui drifted up 1.5%, the frontend dipped and came back to 3% above, email's
+		// heap grew a step to 7% above and stayed. Injected leaks went past 19% within 8 minutes,
+		// and were caught as early at 10% as at 5% (decision 0010, tasks 8 and 9).
+		TrendMinShare: 0.10,
 		TrendMinPoint: 30,
 	}
 }
